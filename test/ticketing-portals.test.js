@@ -85,6 +85,11 @@ const {
   findGooutTicketPdfAttachment,
   // quick-261120-ue1: the TENTH portal, Golden Tours.
   parseGoldenToursTicketText,
+  // quick-261210-w1v: the ELEVENTH portal, Colosseum/NPÚ.
+  parseColosseumNpuTicketText,
+  findColosseumNpuTicketPdfAttachments,
+  findTicketPdfModeAttachments,
+  TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL,
 } = require('../src/07-action-ticketing-portals.js');
 
 // Separately required so tests derive the real event objects from the real
@@ -1493,11 +1498,11 @@ test('TICKETING_PORTALS_ACTION_CONFIG: the shipped default seeds a THIRD entry f
   assert.equal(resolveTicketingCalendarId(thirdPortal, 'DEFAULT_CAL'), 'DEFAULT_CAL');
 });
 
-test('TICKETING_PORTALS_ACTION_CONFIG: regression guard -- entries 0 and 1 are still the unchanged enigoo.cz and Kino Art entries, array length is 10 (updated quick-261120-ue1)', () => {
+test('TICKETING_PORTALS_ACTION_CONFIG: regression guard -- entries 0 and 1 are still the unchanged enigoo.cz and Kino Art entries, array length is 11 (updated quick-261120-ue1, quick-261210-w1v)', () => {
   const { TICKETING_PORTALS_ACTION_CONFIG } = require('../src/07-action-cfg-ticketing-portals.js');
   const portals = TICKETING_PORTALS_ACTION_CONFIG.ticketingPortals;
 
-  assert.equal(portals.length, 10);
+  assert.equal(portals.length, 11);
   assert.deepEqual(portals[0], { identifyingEmail: 'no-reply@enigoo.cz', calendarId: null, insertPdfIntoEvent: false });
   assert.deepEqual(portals[1], { identifyingEmail: 'rezervace@kinoart.cz', calendarId: null, insertPdfIntoEvent: false });
 });
@@ -4286,9 +4291,9 @@ test('TICKETING_PORTALS_ACTION_CONFIG.ticketingPortals: the shipped default fift
   assert.equal(resolveTicketingCalendarId(portals[4], 'GLOBAL_DEFAULT_CAL'), 'GLOBAL_DEFAULT_CAL');
 });
 
-test('TICKETING_PORTALS_ACTION_CONFIG.ticketingPortals: regression guard -- entries 0-3 (enigoo.cz, Kino Art, Ticketmaster CZ, Entradio) are unchanged and the array length is 10 (updated quick-261120-ue1)', () => {
+test('TICKETING_PORTALS_ACTION_CONFIG.ticketingPortals: regression guard -- entries 0-3 (enigoo.cz, Kino Art, Ticketmaster CZ, Entradio) are unchanged and the array length is 11 (updated quick-261120-ue1, quick-261210-w1v)', () => {
   const portals = TICKETING_PORTALS_ACTION.config.ticketingPortals;
-  assert.equal(portals.length, 10);
+  assert.equal(portals.length, 11);
   assert.deepEqual(portals[0], { identifyingEmail: 'no-reply@enigoo.cz', calendarId: null, insertPdfIntoEvent: false });
   assert.deepEqual(portals[1], { identifyingEmail: 'rezervace@kinoart.cz', calendarId: null, insertPdfIntoEvent: false });
   assert.deepEqual(portals[2], { identifyingEmail: 'noreply@ticketmaster.cz', calendarId: null, insertPdfIntoEvent: false });
@@ -7980,8 +7985,8 @@ test('quick-261120-ue1: processTicketPdfAttachment\'s own JSDoc documents the ne
   assert.ok(GOLDEN_TOURS_ACTION_FILE_SOURCE.indexOf("inert for\r\n * enigoo.cz's one-argument parseEnigooTicketText") !== -1);
 });
 
-test('quick-261120-ue1: the config file documents the TENTH portal, the SECOND PDF/OCR-sourced mode, and the D-09 no-content-detector rationale at the WebTicket.cz/GoOut level of detail', () => {
-  assert.ok(GOLDEN_TOURS_CFG_FILE_SOURCE.indexOf('The shipped default seeds TEN entries') !== -1);
+test('quick-261120-ue1: the config file documents the TENTH portal, the SECOND PDF/OCR-sourced mode, and the D-09 no-content-detector rationale at the WebTicket.cz/GoOut level of detail (updated quick-261210-w1v: seeds ELEVEN entries)', () => {
+  assert.ok(GOLDEN_TOURS_CFG_FILE_SOURCE.indexOf('The shipped default seeds ELEVEN entries') !== -1);
   assert.ok(GOLDEN_TOURS_CFG_FILE_SOURCE.indexOf('GOLDEN TOURS (assistant@curatedplanet.com, quick-261120-ue1): PDF/OCR-') !== -1);
   assert.ok(
     GOLDEN_TOURS_CFG_FILE_SOURCE.indexOf('NO content detector is registered for this sender') !== -1 ||
@@ -8280,4 +8285,515 @@ test('debug/golden-tours-no-event: INVARIANT -- every SHIPPED default TICKETING_
     return fakeMessage(portal.identifyingEmail, [], '');
   });
   assert.deepEqual(findUnhandledTicketingPortalSenders(oneMessagePerShippedSender, shippedPortals), []);
+});
+
+// =============================================================================
+// quick-261210-w1v: Colosseum/NPÚ (vstupenky.npu@colosseum.eu), the ELEVENTH
+// portal, the THIRD PDF/OCR-sourced one (after enigoo.cz and Golden Tours)
+// =============================================================================
+//
+// MIME FACTS (real sample, decoded by the orchestrator and re-checked by the
+// planner against the raw headers): `From: vstupenky.npu@colosseum.eu` (a
+// bare address, no display name). The subject is the fixed, generic
+// `Potvrzení nákupu` (RFC 2047), carrying no order number or venue.
+// multipart/mixed with one text/html part (which PDF/OCR mode never reads --
+// the body itself says "Toto není e-vstupenka. E-vstupenku naleznete v
+// příloze.") plus THREE `application/pdf` parts, each a bare
+// `Content-Disposition: attachment` with NO filename there -- names come
+// only from each part's own `Content-Type` `name=` parameter:
+// `name=Vstupenky.pdf` (plain ASCII, the real ticket), `name=Doklad.pdf`
+// (plain ASCII, a tax receipt, NOT ticket data), and a THIRD name that is
+// RFC 2047-encoded INSIDE a quoted `Content-Type` parameter (technically
+// non-compliant) -- decoding to "Obchodní podmínky.pdf" (terms and
+// conditions, NOT ticket data). GAS's own `getName()` may return that third
+// name still undecoded, the same LIVE CAVEAT smsticket.cz's own finder
+// documents.
+//
+// THE NEW PDF-MODE ADMISSION WRINKLE (D-03, D-04): this is the FIRST
+// PDF/OCR-sourced portal that sends SEVERAL PDFs where only ONE is a ticket.
+// `findColosseumNpuTicketPdfAttachments` runs BEFORE any Drive upload/OCR:
+// its PRIMARY rule positively selects every PDF whose lowercased name
+// contains "vstupenk" (so the ticket is selected by what it clearly IS, not
+// by excluding what the receipt/terms names happen to look like -- the
+// terms PDF's name may reach `getName()` still RFC 2047-encoded, and a
+// pure deny-list could be defeated by that). Only when NO PDF matches that
+// positive rule does a FALLBACK deny-list (excluding names matching
+// /doklad|obchodn/i) admit whatever remains, so a renamed ticket is still
+// processed rather than silently dropped -- the opposite cost asymmetry
+// from GoOut's own "no fallback" rule (see D-04 in the plan). Both
+// `resolveTicketProcessingJobs`'s 'pdf' branch AND `appliesTo` condition
+// (a) now call the SAME shared `findTicketPdfModeAttachments(message,
+// senderKey)` helper, so the two gates can never disagree -- the exact
+// reasoning already proven by `ticketBodyLooksProcessable`.
+//
+// DEDUP (D-05): `ticketIdentifier` is the ticket's own printed QR code
+// number -- the FIRST standalone run of 10 or more digits (no digit
+// directly before or after). This excludes the 8-digit IČO/receipt numbers
+// entirely, and is never the e-shop purchase number (body-only, never read
+// by this parser) and never the tax receipt's own number.
+//
+// VISIT VS. ISSUE (D-06): the ticket carries TWO `DD.MM.YYYY HH:MM`-shaped
+// timestamps -- the VISIT (what the event needs) and the "Datum vystavení"
+// ISSUE/purchase timestamp (what must never be mistaken for the visit). The
+// issue occurrence is located by PROXIMITY to its own label
+// ('Datum vystaven', an ASCII-safe prefix tolerating a missing colon or the
+// diacritic í) via the EXISTING `goldenToursFindValueNearestLabel` (reused
+// as-is, Golden Tours lesson 3: anchor by proximity to the field's own
+// label, never by position relative to a DIFFERENT field). The visit is the
+// first occurrence, in TEXT order, whose value differs from the issue's.
+//
+// VENUE/CIRCUIT HAVE NO LABELS (D-07): both are anchored to the VISIT
+// match's own line. CIRCUIT is the trimmed text on that same line, before
+// the match. VENUE is the nearest preceding non-empty line, skipping any
+// line `colosseumNpuLineIsKnownNonVenue` recognizes as boilerplate (the
+// ticket code, the "Kód nepřehýbejte!" notice, the ticket-type/price lines,
+// the "Datum vystavení"/"Tisk Colosseum"/"Jazyk prohlídky"/"osvobozeno od
+// DPH" lines, or a lone 2-letter uppercase token). VENUE is REQUIRED and
+// throws if no qualifying preceding line exists -- including when the
+// venue is merged onto the visit's own line (unobserved OCR shape): every
+// OTHER preceding line in that case is itself boilerplate, so the search
+// exhausts and throws rather than ever returning the ticket code or a
+// boilerplate line as the venue.
+//
+// FIXTURE PROVENANCE (D-13): the three fixtures below are EXTRACTED, not
+// reconstructed -- real `pdftotext` text-layer orderings of the real
+// `Vstupenky.pdf` (default reading-order mode, `-layout`, and `-raw`/
+// content-stream order), run by the planner. This is a real improvement on
+// Golden Tours' own reconstructed fixture (debug/golden-tours-no-event), but
+// these are STILL NOT Google Drive OCR output -- Drive's own line merges,
+// diacritic handling, the "§" mapped to "$" in the PDF's own text layer, and
+// spacing inside the 11-digit code may all differ live. This is flagged as a
+// LIVE-VERIFICATION RISK in both source files' JSDoc, this header, and the
+// SUMMARY. The owner's live check (Task 3's human-check) is the authority.
+//
+// GATE-ONLY REAL VALUES -- NEVER TYPE EITHER OF THESE LITERALLY INTO src/ OR
+// test/ (D-14). A committed test must never type a real credential/PII value
+// literally, not even inside a negative check or an explanatory comment,
+// since push-public.bat copies test/*.test.js verbatim into the public
+// GitHub repo. The two gate-only real values (the ticket's own real printed
+// QR code number, the entry credential; and the buyer's real full name) are
+// recorded ONLY in this plan's own gitignored `.planning/quick/` directory,
+// never here. Below, only the FICTIONAL, shape-identical substitutes D-14
+// establishes are typed: `10051926388` (the QR code number, replacing the
+// real 11-digit value) and `Dvořák Petr` (the buyer's name in the negative
+// Doklad fixture, the SAME existing fictional name already used by every
+// prior portal's own credential/PII substitution in this file).
+
+// Fixture A (PRIMARY), pdftotext default reading-order mode -- note the two
+// merged lines (circuit/visit-date-time/language all on one line).
+const COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER = [
+  'Lysice',
+  'I. Reprezentační prostory 30.12.2026 10:00 Jazyk prohlídky CZ',
+  '10051926388',
+  'Kód nepřehýbejte!',
+  'Základní 2 os.',
+  '440 Kč',
+  'Vstupné je osvobozeno od DPH podle $ 61 e) zákona č. 235/2004 Sb.',
+  'Datum vystavení: 10.12.2026 22:35 Tisk Colosseum',
+].join('\n');
+
+// Fixture B, pdftotext -layout mode -- leading spaces and empty lines kept
+// exactly as extracted.
+const COLOSSEUM_NPU_TICKET_TEXT_LAYOUT = [
+  '               Lysice',
+  '',
+  '   I. Reprezentační prostory 30.12.2026 10:00',
+  '                   Jazyk prohlídky CZ',
+  '',
+  '                             10051926388',
+  '',
+  '                                  Kód nepřehýbejte!',
+  '',
+  '                        Základní 2 os.',
+  '',
+  '                            440 Kč',
+  '',
+  'Vstupné je osvobozeno od DPH podle $ 61 e) zákona č. 235/2004 Sb.',
+  '',
+  '                      Datum vystavení: 10.12.2026 22:35',
+  '                                    Tisk Colosseum',
+].join('\n');
+
+// Fixture C, pdftotext -raw mode -- the PDF's own content-stream order,
+// heavily scrambled: the language VALUE comes BEFORE its own label, and the
+// footer comes first.
+const COLOSSEUM_NPU_TICKET_TEXT_CONTENT_STREAM = [
+  'Tisk Colosseum',
+  'Kód nepřehýbejte!',
+  '10051926388',
+  'Lysice',
+  'I. Reprezentační prostory 30.12.2026 10:00',
+  '440 Kč',
+  'Základní 2 os.',
+  'Vstupné je osvobozeno od DPH podle $ 61 e) zákona č. 235/2004 Sb.',
+  'Datum vystavení: 10.12.2026 22:35',
+  'CZ',
+  'Jazyk prohlídky',
+].join('\n');
+
+// Negative fixture: the real Doklad.pdf (tax receipt) text layer, abridged.
+// The buyer's real name is replaced with the EXISTING fictional "Dvořák
+// Petr" per D-14. The receipt number and NPÚ's own IČO/DIČ are public,
+// non-credential registry data and stay real.
+const COLOSSEUM_NPU_DOKLAD_TEXT = [
+  'Daňový doklad',
+  'č. 00113395',
+  'DODAVATEL Lysice NPÚ, Valdštejnské náměstí 162/3 118 00, Praha-Malá Strana IČO DIČ',
+  '75032333 CZ75032333',
+  'ODBĚRATEL Dvořák Petr Datum vystavení',
+  '10.12.2026',
+  'POLOŽKY 2 ks',
+  'I. Reprezentační prostory (30.12.2026) - Základní',
+  'ÚHRADY Kartou online',
+  'Cena bez DPH Sazba DPH',
+  '440,00 Kč',
+  'CENA ZA MJ 220,00 Kč',
+  'CELKEM BEZ DPH 440,00 Kč',
+].join('\n');
+
+const COLOSSEUM_NPU_FIXTURE_FROM = 'vstupenky.npu@colosseum.eu';
+const COLOSSEUM_NPU_FIXTURE_SUBJECT = 'Potvrzení nákupu';
+
+function colosseumNpuRealAttachments() {
+  return [
+    fakeAttachment('Vstupenky.pdf', 'application/pdf'),
+    fakeAttachment('Doklad.pdf', 'application/pdf'),
+    fakeAttachment('Obchodní podmínky.pdf', 'application/pdf'),
+  ];
+}
+
+function colosseumNpuRealShapedMessage(overrides) {
+  const opts = overrides || {};
+  return fakeMessage(
+    Object.prototype.hasOwnProperty.call(opts, 'from') ? opts.from : COLOSSEUM_NPU_FIXTURE_FROM,
+    Object.prototype.hasOwnProperty.call(opts, 'attachments') ? opts.attachments : colosseumNpuRealAttachments(),
+    Object.prototype.hasOwnProperty.call(opts, 'plainBody') ? opts.plainBody : '',
+    opts.receivedDate,
+    Object.prototype.hasOwnProperty.call(opts, 'subject') ? opts.subject : COLOSSEUM_NPU_FIXTURE_SUBJECT
+  );
+}
+
+const EXPECTED_COLOSSEUM_NPU_PARSED_TICKET = {
+  eventName: 'Lysice - I. Reprezentační prostory',
+  location: 'Lysice',
+  year: 2026,
+  month: 11,
+  day: 30,
+  hour: 10,
+  minute: 0,
+  ticketIdentifier: '10051926388',
+  description: ['Základní 2 os.', 'Cena: 440 Kč', 'Jazyk prohlídky: CZ', 'Kód vstupenky: 10051926388'].join('\n\n'),
+};
+
+const COLOSSEUM_NPU_EXPECTED_ATTACHMENT = {
+  fileId: 'COLOSSEUM_NPU_FILE_ID',
+  fileUrl: 'https://drive.example/COLOSSEUM_NPU_FILE_ID',
+  title: buildTicketAttachmentFilename(EXPECTED_COLOSSEUM_NPU_PARSED_TICKET.eventName, { year: 2026, month: 11, day: 30 }, '10051926388'),
+  mimeType: 'application/pdf',
+};
+
+const EXPECTED_COLOSSEUM_NPU_RESOURCE = {
+  resource: {
+    summary: 'Lysice - I. Reprezentační prostory',
+    location: 'Lysice',
+    start: { dateTime: '2026-12-30T10:00:00', timeZone: 'Europe/Prague' },
+    end: { dateTime: '2026-12-30T12:00:00', timeZone: 'Europe/Prague' },
+    description: EXPECTED_COLOSSEUM_NPU_PARSED_TICKET.description,
+    extendedProperties: { private: { ticketIdentifier: '10051926388' } },
+    attachments: [COLOSSEUM_NPU_EXPECTED_ATTACHMENT],
+  },
+  optionalArgs: { supportsAttachments: true },
+};
+
+// --- TRACER: the pure chain, end to end (D-01, D-03, D-04, D-05, D-06, D-07, D-08, D-09, D-13) --
+
+test('quick-261210-w1v: resolveTicketProcessingJobs on the real-shaped Colosseum/NPÚ message (3 PDFs) gives exactly ONE job, for Vstupenky.pdf only (D-01, D-03, D-04)', () => {
+  const portals = [{ identifyingEmail: 'vstupenky.npu@colosseum.eu', calendarId: 'NPU_CAL', insertPdfIntoEvent: true }];
+  const message = colosseumNpuRealShapedMessage();
+
+  const jobs = resolveTicketProcessingJobs([message], portals);
+
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].mode, 'pdf');
+  assert.equal(jobs[0].attachment.getName(), 'Vstupenky.pdf');
+  assert.equal(jobs[0].attachment.getContentType(), 'application/pdf');
+  assert.equal(jobs[0].portal, portals[0]);
+  assert.equal(jobs[0].message, message);
+});
+
+test('quick-261210-w1v: TICKETING_PORTALS_ACTION.appliesTo is true for a one-message thread of the real-shaped Colosseum/NPÚ message under the shipped default config (D-03)', () => {
+  const thread = { getMessages: function () { return [colosseumNpuRealShapedMessage()]; } };
+  assert.equal(TICKETING_PORTALS_ACTION.appliesTo(thread), true);
+});
+
+test('quick-261210-w1v: parseColosseumNpuTicketText deepEquals EXPECTED_COLOSSEUM_NPU_PARSED_TICKET for all three real text-layer orderings (fixtures A, B, C) (D-05, D-06, D-07, D-08, D-13)', () => {
+  assert.deepEqual(parseColosseumNpuTicketText(COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER), EXPECTED_COLOSSEUM_NPU_PARSED_TICKET);
+  assert.deepEqual(parseColosseumNpuTicketText(COLOSSEUM_NPU_TICKET_TEXT_LAYOUT), EXPECTED_COLOSSEUM_NPU_PARSED_TICKET);
+  assert.deepEqual(parseColosseumNpuTicketText(COLOSSEUM_NPU_TICKET_TEXT_CONTENT_STREAM), EXPECTED_COLOSSEUM_NPU_PARSED_TICKET);
+});
+
+test('quick-261210-w1v: parseColosseumNpuTicketText(fixture A, "Potvrzení nákupu") deepEquals the one-argument call -- the inert second argument (D-10)', () => {
+  assert.deepEqual(
+    parseColosseumNpuTicketText(COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER, 'Potvrzení nákupu'),
+    parseColosseumNpuTicketText(COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER)
+  );
+});
+
+test('quick-261210-w1v: buildTicketCalendarEventResource(EXPECTED_COLOSSEUM_NPU_PARSED_TICKET, "Europe/Prague", [<the one attachment>]) deepEquals EXPECTED_COLOSSEUM_NPU_RESOURCE, end via the 2-hour default (D-09, D-11)', () => {
+  const built = buildTicketCalendarEventResource(EXPECTED_COLOSSEUM_NPU_PARSED_TICKET, 'Europe/Prague', [COLOSSEUM_NPU_EXPECTED_ATTACHMENT]);
+  assert.deepEqual(built, EXPECTED_COLOSSEUM_NPU_RESOURCE);
+});
+
+// --- REGISTRY WIRING AND ABSENCE (D-01, D-02, D-03, D-12) -------------------
+
+test('quick-261210-w1v: TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL["vstupenky.npu@colosseum.eu"] === parseColosseumNpuTicketText, and no other registry carries this sender (D-01, D-12)', () => {
+  assert.strictEqual(TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL['vstupenky.npu@colosseum.eu'], parseColosseumNpuTicketText);
+
+  assert.equal(Object.prototype.hasOwnProperty.call(TICKET_BODY_PARSERS_BY_IDENTIFYING_EMAIL, 'vstupenky.npu@colosseum.eu'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(TICKET_BODY_CONTENT_DETECTORS_BY_IDENTIFYING_EMAIL, 'vstupenky.npu@colosseum.eu'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(TICKET_BODY_MODE_PDF_FINDERS_BY_IDENTIFYING_EMAIL, 'vstupenky.npu@colosseum.eu'), false);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(TICKET_BODY_MODE_ATTACHMENT_FETCHERS_BY_IDENTIFYING_EMAIL, 'vstupenky.npu@colosseum.eu'),
+    false
+  );
+  assert.equal(TICKET_ICS_MODE_SENDERS.indexOf('vstupenky.npu@colosseum.eu'), -1);
+  assert.equal(ticketingPortalHasProcessingMode('vstupenky.npu@colosseum.eu'), true);
+});
+
+test('quick-261210-w1v: TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL carries EXACTLY ONE sender key, "vstupenky.npu@colosseum.eu" -> findColosseumNpuTicketPdfAttachments (D-03)', () => {
+  assert.deepEqual(Object.keys(TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL), ['vstupenky.npu@colosseum.eu']);
+  assert.strictEqual(TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL['vstupenky.npu@colosseum.eu'], findColosseumNpuTicketPdfAttachments);
+});
+
+test('quick-261210-w1v: findTicketPdfModeAttachments with an unregistered sender key equals findTicketPdfAttachments (DELIBERATE ABSENCE for enigoo.cz and Golden Tours) (D-03)', () => {
+  const message = colosseumNpuRealShapedMessage();
+  assert.deepEqual(findTicketPdfModeAttachments(message, 'no-reply@enigoo.cz'), findTicketPdfAttachments(message));
+  assert.deepEqual(findTicketPdfModeAttachments(message, 'assistant@curatedplanet.com'), findTicketPdfAttachments(message));
+});
+
+// --- CONFIG (D-11) -----------------------------------------------------------
+
+test('quick-261210-w1v: TICKETING_PORTALS_ACTION.config.ticketingPortals[10] deepEquals the shipped Colosseum/NPÚ entry, and resolveTicketingCalendarId falls back to the passed default for it (D-11)', () => {
+  const eleventhPortal = TICKETING_PORTALS_ACTION.config.ticketingPortals[10];
+  assert.deepEqual(eleventhPortal, { identifyingEmail: 'vstupenky.npu@colosseum.eu', calendarId: null, insertPdfIntoEvent: true });
+  assert.equal(resolveTicketingCalendarId(eleventhPortal, 'DEFAULT_CAL'), 'DEFAULT_CAL');
+});
+
+// =============================================================================
+// quick-261210-w1v Task 2 (expansion): ticket-PDF selection/admission table,
+// required-anchor throws, optional-field degradation and JSDoc completeness
+// =============================================================================
+//
+// Every derived variant below is built via a targeted string replace/removal
+// on fixtures A/B/C -- never a second hand-typed fixture -- mirroring the
+// DERIVED-constant naming style already used for Golden Tours
+// (GOLDEN_TOURS_DERIVED_NO_ORDER_REFERENCE etc.).
+
+// --- FINDER / ADMISSION TABLE (D-03, D-04) ----------------------------------
+
+test('quick-261210-w1v: findColosseumNpuTicketPdfAttachments on the real-shaped message returns exactly [Vstupenky.pdf] (D-04)', () => {
+  const message = colosseumNpuRealShapedMessage();
+  const found = findColosseumNpuTicketPdfAttachments(message);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].getName(), 'Vstupenky.pdf');
+});
+
+test('quick-261210-w1v: a lowercase "vstupenky.pdf" is still selected by the PRIMARY rule (D-04)', () => {
+  const message = colosseumNpuRealShapedMessage({
+    attachments: [
+      fakeAttachment('vstupenky.pdf', 'application/pdf'),
+      fakeAttachment('Doklad.pdf', 'application/pdf'),
+      fakeAttachment('Obchodní podmínky.pdf', 'application/pdf'),
+    ],
+  });
+  const found = findColosseumNpuTicketPdfAttachments(message);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].getName(), 'vstupenky.pdf');
+});
+
+test('quick-261210-w1v: replacing the terms PDF\'s name with the raw UNDECODED RFC 2047 string still returns [Vstupenky.pdf] -- the positive rule never reads that name at all (D-04)', () => {
+  const message = colosseumNpuRealShapedMessage({
+    attachments: [
+      fakeAttachment('Vstupenky.pdf', 'application/pdf'),
+      fakeAttachment('Doklad.pdf', 'application/pdf'),
+      fakeAttachment('=?utf-8?B?T2JjaG9kbsOtIHBvZG3DrW5reS5wZGY=?=', 'application/pdf'),
+    ],
+  });
+  const found = findColosseumNpuTicketPdfAttachments(message);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].getName(), 'Vstupenky.pdf');
+});
+
+test('quick-261210-w1v: a RENAMED ticket "Ticket.pdf" alongside Doklad.pdf and the terms PDF is selected through the FALLBACK deny-list (D-04)', () => {
+  const message = colosseumNpuRealShapedMessage({
+    attachments: [
+      fakeAttachment('Ticket.pdf', 'application/pdf'),
+      fakeAttachment('Doklad.pdf', 'application/pdf'),
+      fakeAttachment('Obchodní podmínky.pdf', 'application/pdf'),
+    ],
+  });
+  const found = findColosseumNpuTicketPdfAttachments(message);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].getName(), 'Ticket.pdf');
+});
+
+test('quick-261210-w1v: Doklad.pdf plus the decoded terms PDF only returns [] -- resolveTicketProcessingJobs gives 0 jobs, and appliesTo is false (D-04)', () => {
+  const portals = [{ identifyingEmail: 'vstupenky.npu@colosseum.eu', calendarId: 'NPU_CAL', insertPdfIntoEvent: true }];
+  const message = colosseumNpuRealShapedMessage({
+    attachments: [fakeAttachment('Doklad.pdf', 'application/pdf'), fakeAttachment('Obchodní podmínky.pdf', 'application/pdf')],
+  });
+
+  assert.deepEqual(findColosseumNpuTicketPdfAttachments(message), []);
+  assert.deepEqual(resolveTicketProcessingJobs([message], portals), []);
+
+  // appliesTo reads from the SHIPPED config (which already carries this
+  // sender, D-11), not the locally-built `portals` array above -- same
+  // message, no qualifying PDF, so condition (a) never fires.
+  const thread = {
+    getMessages: function () {
+      return [message];
+    },
+  };
+  assert.equal(TICKETING_PORTALS_ACTION.appliesTo(thread), false);
+});
+
+test('quick-261210-w1v: an enigoo.cz message with TWO PDFs still gives TWO \'pdf\' jobs, and findTicketPdfModeAttachments with an unregistered key equals findTicketPdfAttachments (DELIBERATE ABSENCE, D-03)', () => {
+  const portals = [{ identifyingEmail: 'no-reply@enigoo.cz', calendarId: 'ENIGOO_CAL', insertPdfIntoEvent: false }];
+  const message = fakeMessage('no-reply@enigoo.cz', [
+    fakeAttachment('ticket1.pdf', 'application/pdf'),
+    fakeAttachment('ticket2.pdf', 'application/pdf'),
+  ]);
+
+  const jobs = resolveTicketProcessingJobs([message], portals);
+  assert.equal(jobs.length, 2);
+  assert.deepEqual(findTicketPdfModeAttachments(message, 'no-reply@enigoo.cz'), findTicketPdfAttachments(message));
+});
+
+// --- REQUIRED-ANCHOR THROWS (D-05, D-06, D-07) ------------------------------
+
+function assertColosseumNpuThrows(derivedText, messagePattern) {
+  assert.throws(
+    () => parseColosseumNpuTicketText(derivedText),
+    (err) => {
+      assert.match(err.message, messagePattern);
+      assert.ok(err.message.indexOf(derivedText) !== -1, 'the thrown error must append the COMPLETE raw extracted text');
+      return true;
+    }
+  );
+}
+
+const COLOSSEUM_NPU_DERIVED_NO_CODE = COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER.replace('10051926388\n', '');
+const COLOSSEUM_NPU_DERIVED_8_DIGIT_CODE = COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER.replace('10051926388', '75032333');
+const COLOSSEUM_NPU_DERIVED_NO_VISIT_DATETIME = COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER.replace('30.12.2026 10:00 ', '');
+const COLOSSEUM_NPU_DERIVED_NO_ISSUE_LABEL = COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER.replace('Datum vystavení: ', '');
+const COLOSSEUM_NPU_DERIVED_SWAPPED_DATETIMES = COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER.replace('30.12.2026 10:00', '<TEMP>')
+  .replace('10.12.2026 22:35', '30.12.2026 10:00')
+  .replace('<TEMP>', '10.12.2026 22:35');
+const COLOSSEUM_NPU_DERIVED_OUT_OF_RANGE_HOUR = COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER.replace('10:00', '25:00');
+const COLOSSEUM_NPU_DERIVED_NO_VENUE_LAYOUT = COLOSSEUM_NPU_TICKET_TEXT_LAYOUT.replace(/^\s*Lysice\n/, '');
+const COLOSSEUM_NPU_DERIVED_MERGED_VENUE_CONTENT_STREAM = COLOSSEUM_NPU_TICKET_TEXT_CONTENT_STREAM.replace(
+  'Lysice\nI. Reprezentační prostory',
+  'Lysice I. Reprezentační prostory'
+);
+
+test('quick-261210-w1v: _NO_CODE (ticket-code line removed) throws, naming the missing ticket code (D-05)', () => {
+  assertColosseumNpuThrows(COLOSSEUM_NPU_DERIVED_NO_CODE, /ticket code/);
+});
+
+test('quick-261210-w1v: _8_DIGIT_CODE (code replaced by the 8-digit IČO 75032333) throws -- excludes runs shorter than 10 digits (D-05)', () => {
+  assertColosseumNpuThrows(COLOSSEUM_NPU_DERIVED_8_DIGIT_CODE, /ticket code/);
+});
+
+test('quick-261210-w1v: _NO_VISIT_DATETIME (visit removed, issue timestamp kept) throws -- no visit distinct from the issue (D-06)', () => {
+  assertColosseumNpuThrows(COLOSSEUM_NPU_DERIVED_NO_VISIT_DATETIME, /no visit date\/time found distinct/);
+});
+
+test('quick-261210-w1v: _NO_ISSUE_LABEL (label removed, both timestamps stay) throws -- ambiguous, never guessed (D-06)', () => {
+  assertColosseumNpuThrows(COLOSSEUM_NPU_DERIVED_NO_ISSUE_LABEL, /ambiguous/);
+});
+
+test('quick-261210-w1v: _SWAPPED_DATETIMES (visit and issue values swapped) throws -- visit chronologically EARLIER than issue (D-06)', () => {
+  assertColosseumNpuThrows(COLOSSEUM_NPU_DERIVED_SWAPPED_DATETIMES, /chronologically EARLIER/);
+});
+
+test('quick-261210-w1v: _OUT_OF_RANGE_HOUR ("10:00" -> "25:00") throws (D-06)', () => {
+  assertColosseumNpuThrows(COLOSSEUM_NPU_DERIVED_OUT_OF_RANGE_HOUR, /Hour out of range \(0-23\)/);
+});
+
+test('quick-261210-w1v: _NO_VENUE (fixture B, venue line removed) throws -- no venue found (D-07)', () => {
+  assertColosseumNpuThrows(COLOSSEUM_NPU_DERIVED_NO_VENUE_LAYOUT, /no venue line found/);
+});
+
+test('quick-261210-w1v: _MERGED_VENUE (fixture C, venue merged onto the visit line, separate Lysice line removed) throws for venue -- never returns the ticket code or boilerplate as venue (D-07)', () => {
+  assertColosseumNpuThrows(COLOSSEUM_NPU_DERIVED_MERGED_VENUE_CONTENT_STREAM, /no venue line found/);
+});
+
+test('quick-261210-w1v: COLOSSEUM_NPU_DOKLAD_TEXT (the real tax receipt) throws -- defense in depth if a receipt were ever admitted (D-05)', () => {
+  assertColosseumNpuThrows(COLOSSEUM_NPU_DOKLAD_TEXT, /ticket code/);
+});
+
+// --- ANCHORS STILL RESOLVE (D-06, D-07) -------------------------------------
+
+test('quick-261210-w1v: with the "Datum vystavení" clause removed entirely and only the visit timestamp remaining, that timestamp is used as the visit (D-06)', () => {
+  const derived = COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER.replace('Datum vystavení: 10.12.2026 22:35 ', '');
+  assert.deepEqual(parseColosseumNpuTicketText(derived), EXPECTED_COLOSSEUM_NPU_PARSED_TICKET);
+});
+
+test('quick-261210-w1v: the issue label without its diacritic ("Datum vystaveni:") gives the identical parsed ticket (D-06)', () => {
+  const derived = COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER.replace('vystavení:', 'vystaveni:');
+  assert.deepEqual(parseColosseumNpuTicketText(derived), EXPECTED_COLOSSEUM_NPU_PARSED_TICKET);
+});
+
+test('quick-261210-w1v: a "Kód nepřehýbejte!" line inserted between the venue line and the visit line still resolves venue "Lysice" (D-07)', () => {
+  const derived = COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER.replace('Lysice\n', 'Lysice\nKód nepřehýbejte!\n');
+  assert.deepEqual(parseColosseumNpuTicketText(derived), EXPECTED_COLOSSEUM_NPU_PARSED_TICKET);
+});
+
+test('quick-261210-w1v: fixture A concatenated TWICE (a multi-page repeat) gives the IDENTICAL parsed ticket -- first occurrence wins throughout (D-05, D-06, D-07)', () => {
+  const derived = COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER + '\n' + COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER;
+  assert.deepEqual(parseColosseumNpuTicketText(derived), EXPECTED_COLOSSEUM_NPU_PARSED_TICKET);
+});
+
+// --- OPTIONAL-FIELD DEGRADATION (D-07, D-08) --------------------------------
+
+test('quick-261210-w1v: with the circuit text removed from the visit line, eventName and location are both "Lysice" (D-07)', () => {
+  const derived = COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER.replace('I. Reprezentační prostory 30.12.2026 10:00', '30.12.2026 10:00');
+  const parsed = parseColosseumNpuTicketText(derived);
+  assert.equal(parsed.eventName, 'Lysice');
+  assert.equal(parsed.location, 'Lysice');
+});
+
+test('quick-261210-w1v: with the ticket-type, price and language lines removed, the description is exactly "Kód vstupenky: 10051926388" -- no stray "\\n\\n" (D-08)', () => {
+  const derived = COLOSSEUM_NPU_TICKET_TEXT_READING_ORDER.replace(' Jazyk prohlídky CZ', '')
+    .replace('Základní 2 os.\n', '')
+    .replace('440 Kč\n', '');
+  const parsed = parseColosseumNpuTicketText(derived);
+  assert.equal(parsed.description, 'Kód vstupenky: 10051926388');
+});
+
+// --- JSDOC COMPLETENESS (D-13, D-17) ----------------------------------------
+
+const COLOSSEUM_NPU_ACTION_FILE_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'src', '07-action-ticketing-portals.js'), 'utf8');
+const COLOSSEUM_NPU_CFG_FILE_SOURCE = fs.readFileSync(path.join(__dirname, '..', 'src', '07-action-cfg-ticketing-portals.js'), 'utf8');
+
+test('quick-261210-w1v: the action file\'s class-level "Three processing modes" doc names Colosseum/NPÚ as the third PDF/OCR-sourced portal', () => {
+  assert.ok(COLOSSEUM_NPU_ACTION_FILE_SOURCE.indexOf('Since quick-261210-w1v, a THIRD PDF/OCR-sourced portal (Colosseum /') !== -1);
+});
+
+test('quick-261210-w1v: the action file\'s DEDUP SAFETY NET doc names Colosseum/NPÚ\'s identifier as the ticket\'s own printed QR code number', () => {
+  assert.ok(COLOSSEUM_NPU_ACTION_FILE_SOURCE.indexOf("Colosseum/NPÚ's (quick-261210-w1v) identifier is likewise the ticket's") !== -1);
+});
+
+test('quick-261210-w1v: parseColosseumNpuTicketText\'s own JSDoc states the fixture-provenance live-verification risk (D-13)', () => {
+  assert.ok(COLOSSEUM_NPU_ACTION_FILE_SOURCE.indexOf('FIXTURE-PROVENANCE LIVE RISK (D-13): the three fixtures this parser is') !== -1);
+});
+
+test('quick-261210-w1v: findColosseumNpuTicketPdfAttachments\'s own JSDoc states the RFC 2047 LIVE CAVEAT', () => {
+  assert.ok(COLOSSEUM_NPU_ACTION_FILE_SOURCE.indexOf("LIVE CAVEAT (RFC 2047): the real terms-and-conditions PDF's name arrives") !== -1);
+});
+
+test('quick-261210-w1v: the config file documents the ELEVENTH portal (Colosseum/NPÚ), the THIRD PDF/OCR-sourced mode, and the no-content-detector rationale at the Golden Tours level of detail', () => {
+  assert.ok(COLOSSEUM_NPU_CFG_FILE_SOURCE.indexOf('The shipped default seeds ELEVEN entries') !== -1);
+  assert.ok(COLOSSEUM_NPU_CFG_FILE_SOURCE.indexOf('COLOSSEUM / NPÚ (vstupenky.npu@colosseum.eu, quick-261210-w1v): PDF/OCR-') !== -1);
+  assert.ok(COLOSSEUM_NPU_CFG_FILE_SOURCE.indexOf('to ship it off. NO content detector is registered for this sender,') !== -1);
 });

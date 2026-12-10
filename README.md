@@ -8,7 +8,7 @@ Five actions ship today:
 
 - **ICS-to-Calendar import** — any sender, generic `.ics` calendar attachments
 - **Booking.com reservation management** — booking.com
-- **Ticketing-portal import** — enigoo.cz, Kino Art (kinoart.cz), Ticketmaster CZ (ticketmaster.cz), Entradio (app.entradio.cz), Fever (feverup.com), Ticketportal.cz (ticketportal.cz), smsticket (smsticket.cz), WebTicket (webticket.cz), GoOut (goout.net), Golden Tours (via curatedplanet.com)
+- **Ticketing-portal import** — enigoo.cz, Kino Art (kinoart.cz), Ticketmaster CZ (ticketmaster.cz), Entradio (app.entradio.cz), Fever (feverup.com), Ticketportal.cz (ticketportal.cz), smsticket (smsticket.cz), WebTicket (webticket.cz), GoOut (goout.net), Golden Tours (via curatedplanet.com), Colosseum/NPÚ (vstupenky.npu@colosseum.eu, Czech National Heritage Institute castles and chateaux)
 - **Transport ticket import** — RegioJet (regiojet.cz), IDOS.cz (idos.svt.cz)
 - **Meetings** — body-sourced meeting invites with no `.ics` attachment, matched by sender domain; Teamio (teamio.com) ships first
 
@@ -247,6 +247,7 @@ only the extraction differs.
 | smsticket (smsticket.cz) | body | the email's HTML body (its plain-text part is empty; event name from the subject line) |
 | WebTicket (webticket.cz) | ics | the confirmation's own `.ics` attachment (seat, price and order details from the email body) |
 | GoOut (goout.net) | body | the schema.org reservation markup embedded in the email's HTML (exact start time; end time, section and price from the visible HTML) |
+| Colosseum / NPÚ (colosseum.eu) | PDF/OCR | the attached `Vstupenky.pdf` ticket only (the tax receipt and terms PDFs are ignored) |
 
 A portal is assigned a mode implicitly, by which parser registry its sender
 address is registered in — there is no `mode` config field here (unlike the
@@ -288,6 +289,25 @@ attached by default (`insertPdfIntoEvent` shipped on), since it is both
 the real boarding voucher and the source of the dedup identifier. No
 content detector is registered for this sender; this plan's SUMMARY
 documents why.
+
+**Colosseum / NPÚ** (`vstupenky.npu@colosseum.eu`) confirmations from
+the Czech National Heritage Institute (castles and chateaux) carry
+THREE PDF attachments — a real ticket, a tax receipt, and a terms and
+conditions document — and only the ticket is ever uploaded, OCR'd or
+attached; the receipt and terms PDFs are never read. The event's title
+is the venue plus the tour circuit (e.g. "Lysice - I. Reprezentační
+prostory"), and its location is the venue alone. The visit date and
+time come from the ticket itself, never from the "Datum vystavení"
+issue/purchase timestamp printed alongside it. Dedup uses the number
+printed under the ticket's own QR code — one QR code covering several
+people on the same ticket still creates exactly one event. With no end
+time on the ticket, a 2-hour default length applies, same as every
+other PDF/OCR portal. The ticket PDF is attached by default
+(`insertPdfIntoEvent` shipped on). No content detector is registered
+for this sender. Other institutions on the shared colosseum.eu
+ticketing platform send from their own addresses and are not covered
+yet — they would each need their own entry, added once a real sample
+from that institution is available.
 
 ### Body mode
 

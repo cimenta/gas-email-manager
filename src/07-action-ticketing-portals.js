@@ -21,6 +21,17 @@
  *     booking-platform reference (read from the message subject) in the
  *     event description without changing the dedup `ticketIdentifier`,
  *     which stays the voucher PDF's own "Order Reference" (D-05, D-06).
+ *     Since quick-261210-w1v, a THIRD PDF/OCR-sourced portal (Colosseum /
+ *     NPÚ, vstupenky.npu@colosseum.eu) exists — the FIRST where the
+ *     confirmation carries SEVERAL PDFs (a ticket, a tax receipt and a
+ *     terms-and-conditions document) and only ONE is the real ticket. A
+ *     new per-sender PDF-mode attachment-finder registry
+ *     (TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL) selects
+ *     the ticket PDF BEFORE any Drive upload/OCR happens, so the receipt
+ *     and terms PDFs are never uploaded, OCR'd or attached. Every other
+ *     PDF/OCR-sourced portal (enigoo.cz, Golden Tours) is unaffected — the
+ *     registry has no key for either of them, so they keep processing
+ *     every PDF on the message exactly as before.
  *   - Body-sourced (e.g. Kino Art, Ticketmaster CZ): the event data is
  *     parsed directly from the email's plain-text body. When that body is
  *     BLANK (smsticket.cz, quick-261026-ma6: its real text/plain MIME part
@@ -74,6 +85,9 @@
  * Reference" — never curatedplanet.com's own booking-platform reference
  * (which this mode never even reads from the message body); that other
  * reference is only ever surfaced in the event description (D-05).
+ * Colosseum/NPÚ's (quick-261210-w1v) identifier is likewise the ticket's
+ * own printed QR code number — never the e-shop purchase number (body-only,
+ * never read by this mode) and never the tax receipt's own number.
  *
  * ALL PORTAL-SPECIFIC PARSING LOGIC LIVES IN THIS ONE FILE: every parser is
  * a clearly-separated, well-named function/section within THIS file (e.g.
@@ -709,6 +723,458 @@ function parseGoldenToursTicketText(text, subject) {
     day: day,
     hour: hour,
     minute: minute,
+    ticketIdentifier: ticketIdentifier,
+    description: descriptionParagraphs.join('\n\n'),
+  };
+}
+
+// =============================================================================
+// COLOSSEUM / NPÚ (vstupenky.npu@colosseum.eu) — the ELEVENTH supported
+// portal, the THIRD PDF/OCR-sourced one (quick-261210-w1v)
+// =============================================================================
+
+// COLOSSEUM_NPU_ISSUE_LABEL (D-06) — an ASCII-safe prefix of "Datum
+// vystavení" (the ticket's own PURCHASE/issue timestamp label), tolerating
+// a missing colon and the diacritic "í" being present, absent, or
+// OCR-dropped. Used ONLY to disambiguate the issue timestamp from the
+// visit timestamp below — never read for any other purpose.
+const COLOSSEUM_NPU_ISSUE_LABEL = 'Datum vystaven';
+
+// COLOSSEUM_NPU_DATETIME_PATTERN (D-06) — the self-terminating
+// "DD.MM.YYYY HH:MM" shape shared by BOTH the visit and issue timestamps,
+// tolerating whitespace (including a line break) after each dot and
+// between the date and the time. GLOBAL flag required — every caller below
+// either loops over every occurrence directly or passes this same constant
+// to goldenToursFindValueNearestLabel (reused as-is from Golden Tours,
+// which itself resets `.lastIndex` on every call), so reusing this one
+// module-level RegExp literal across repeated parseColosseumNpuTicketText
+// calls is safe.
+const COLOSSEUM_NPU_DATETIME_PATTERN = /(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})\s+(\d{1,2}):(\d{2})/g;
+
+// COLOSSEUM_NPU_TICKET_CODE_PATTERN (D-05) — the ticket's own printed QR
+// code number: the FIRST STANDALONE run of 10 or more digits (no digit
+// directly before or after, via the lookaround assertions), which excludes
+// the 8-digit IČO/receipt numbers found on the negative Doklad.pdf fixture.
+const COLOSSEUM_NPU_TICKET_CODE_PATTERN = /(?<!\d)\d{10,}(?!\d)/;
+
+// COLOSSEUM_NPU_TICKET_TYPE_PATTERN (D-08, OPTIONAL enrichment) — the
+// one-word ticket-type-plus-quantity shape ("Základní 2 os."). The matched
+// substring IS the description paragraph verbatim — "2 os." means 2
+// PERSONS sharing the one printed QR code, never 2 separate tickets/events.
+const COLOSSEUM_NPU_TICKET_TYPE_PATTERN = /\S+\s+\d+\s*os\./;
+
+// COLOSSEUM_NPU_PRICE_PATTERN (D-08, OPTIONAL enrichment) — the "440 Kč"
+// price shape.
+const COLOSSEUM_NPU_PRICE_PATTERN = /(\d[\d.,]*)\s*Kč/;
+
+// COLOSSEUM_NPU_LANGUAGE_LABEL / COLOSSEUM_NPU_LANGUAGE_TOKEN_PATTERN
+// (D-08, OPTIONAL enrichment) — the tour-language field. Fixture C's own
+// content-stream order places the 2-letter uppercase VALUE ("CZ") BEFORE
+// its own "Jazyk prohlídky" label (the same value-before-label scrambling
+// Golden Tours' own real OCR surfaced, debug/golden-tours-no-event lesson
+// 3), so this is resolved via goldenToursFindValueNearestLabel (reused
+// as-is) rather than a direct "label then value" capture.
+const COLOSSEUM_NPU_LANGUAGE_LABEL = 'Jazyk prohl';
+const COLOSSEUM_NPU_LANGUAGE_TOKEN_PATTERN = /\b[A-Z]{2}\b/g;
+
+// COLOSSEUM_NPU_LANGUAGE_LABEL_SEARCH_WINDOW (D-08) — characters either
+// side of the "Jazyk prohl" label's own position within which the nearest
+// 2-letter uppercase token is searched, bounding the search so a stray
+// coincidental 2-letter uppercase token elsewhere in the ticket can never
+// be mistaken for the language value.
+const COLOSSEUM_NPU_LANGUAGE_LABEL_SEARCH_WINDOW = 40;
+
+/**
+ * colosseumNpuDateTimeFromMatch — converts one COLOSSEUM_NPU_DATETIME_PATTERN
+ * match array into a plain `{ day, month, year, hour, minute, index }`
+ * components object (month zero-indexed), carrying the match's own start
+ * `index` within the original text forward for the line-anchoring steps
+ * below (D-07). Pure.
+ */
+function colosseumNpuDateTimeFromMatch(match) {
+  return {
+    day: Number(match[1]),
+    month: Number(match[2]) - 1,
+    year: Number(match[3]),
+    hour: Number(match[4]),
+    minute: Number(match[5]),
+    index: match.index,
+  };
+}
+
+/**
+ * colosseumNpuDateTimeEquals — true when two colosseumNpuDateTimeFromMatch
+ * components objects name the exact same calendar day and time (day, month,
+ * year, hour, minute), ignoring their own `index`. Pure.
+ */
+function colosseumNpuDateTimeEquals(a, b) {
+  return a.day === b.day && a.month === b.month && a.year === b.year && a.hour === b.hour && a.minute === b.minute;
+}
+
+/**
+ * colosseumNpuDateTimeIsEarlier — true when `a` names a strictly earlier
+ * instant than `b`, compared as a single comparable number
+ * (year/month/day/hour/minute, in that significance order). Pure.
+ */
+function colosseumNpuDateTimeIsEarlier(a, b) {
+  const aValue = ((a.year * 100 + (a.month + 1)) * 100 + a.day) * 10000 + a.hour * 100 + a.minute;
+  const bValue = ((b.year * 100 + (b.month + 1)) * 100 + b.day) * 10000 + b.hour * 100 + b.minute;
+  return aValue < bValue;
+}
+
+/**
+ * colosseumNpuCollectDateTimeMatches — every COLOSSEUM_NPU_DATETIME_PATTERN
+ * occurrence in `text`, in text order, as raw regex match arrays (NOT yet
+ * converted via colosseumNpuDateTimeFromMatch). Resets
+ * COLOSSEUM_NPU_DATETIME_PATTERN's own `.lastIndex` first, so repeated calls
+ * (one per processed message) are safe. Pure.
+ */
+function colosseumNpuCollectDateTimeMatches(text) {
+  COLOSSEUM_NPU_DATETIME_PATTERN.lastIndex = 0;
+  const matches = [];
+  let match;
+  while ((match = COLOSSEUM_NPU_DATETIME_PATTERN.exec(text)) !== null) {
+    matches.push(match);
+  }
+  return matches;
+}
+
+/**
+ * colosseumNpuSplitLinesWithOffsets — splits `text` on any line-break style
+ * (`\r\n`, `\r` or `\n` — Document Service may separate paragraphs with
+ * `\r`, matching this file's established discipline, e.g.
+ * parseGoldenToursTicketText's own JSDoc), returning
+ * `[{ text, start, end }]` objects carrying each line's own character
+ * offsets within the ORIGINAL `text`, in order. `start`/`end` bound the
+ * line's own content, excluding the line-break itself. Pure.
+ */
+function colosseumNpuSplitLinesWithOffsets(text) {
+  const breakPattern = /\r\n|\r|\n/g;
+  const lines = [];
+  let lastIndex = 0;
+  let match;
+  while ((match = breakPattern.exec(text)) !== null) {
+    lines.push({ text: text.slice(lastIndex, match.index), start: lastIndex, end: match.index });
+    lastIndex = match.index + match[0].length;
+  }
+  lines.push({ text: text.slice(lastIndex), start: lastIndex, end: text.length });
+  return lines;
+}
+
+/**
+ * colosseumNpuFindLineIndexContaining — the index, within `lines` (as
+ * returned by colosseumNpuSplitLinesWithOffsets), of the line whose own
+ * `[start, end]` span contains character offset `charIndex`. Returns `-1`
+ * if none does (should not happen for an offset taken from a match found
+ * within the same original text). Pure.
+ */
+function colosseumNpuFindLineIndexContaining(lines, charIndex) {
+  for (let i = 0; i < lines.length; i++) {
+    if (charIndex >= lines[i].start && charIndex <= lines[i].end) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * colosseumNpuLineIsKnownNonVenue (D-07) — true when `line` (any single
+ * line of the ticket's own OCR/text-layer text) is recognizably ONE OF the
+ * ticket's own boilerplate/data lines, never a venue name: a run of 10 or
+ * more digits (the ticket code), a "DD.MM.YYYY HH:MM" date/time shape (the
+ * visit or issue timestamp), the ticket-type shape ("N os."), a "Kč" price
+ * shape, a case-insensitive match of "jazyk prohl" / "datum vystaven" /
+ * "tisk colosseum" / "osvobozeno od dph", the "Kód nepřehýbejte!" notice
+ * (matched loosely as `/k[óo]d\s+nep/i`, tolerant of either diacritic
+ * rendering), or a LONE 2-letter uppercase token (the language value on
+ * its own line). Used by the VENUE search below to skip every known
+ * non-venue line while walking upward from the visit's own line. Pure.
+ */
+function colosseumNpuLineIsKnownNonVenue(line) {
+  const trimmed = String(line || '').trim();
+  if (!trimmed) {
+    return false;
+  }
+
+  if (/\d{10,}/.test(trimmed)) {
+    return true;
+  }
+  if (/\d{1,2}\.\s*\d{1,2}\.\s*\d{4}\s+\d{1,2}:\d{2}/.test(trimmed)) {
+    return true;
+  }
+  if (COLOSSEUM_NPU_TICKET_TYPE_PATTERN.test(trimmed)) {
+    return true;
+  }
+  if (COLOSSEUM_NPU_PRICE_PATTERN.test(trimmed)) {
+    return true;
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.indexOf('jazyk prohl') !== -1 ||
+    lower.indexOf('datum vystaven') !== -1 ||
+    lower.indexOf('tisk colosseum') !== -1 ||
+    lower.indexOf('osvobozeno od dph') !== -1
+  ) {
+    return true;
+  }
+
+  if (/k[óo]d\s+nep/i.test(trimmed)) {
+    return true;
+  }
+
+  if (/^[A-Z]{2}$/.test(trimmed)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * parseColosseumNpuTicketText — the Colosseum/NPÚ-specific ticket-text
+ * parser (see this file's class-level JSDoc for why every portal's parser
+ * lives here, not in its own file). The THIRD PDF/OCR-sourced parser ever
+ * written, after parseEnigooTicketText and parseGoldenToursTicketText.
+ *
+ * PATTERN-ANCHORED, ORDER-INDEPENDENT EXTRACTION (debug/golden-tours-no-event
+ * lesson 3): this parser is built from THREE real `pdftotext` text-layer
+ * orderings of the SAME real ticket (D-13 — default reading-order mode,
+ * `-layout`, and the PDF's own `-raw` content-stream order), not one
+ * assumed layout. The three orderings disagree about almost everything:
+ * which lines merge, whether blank lines survive, and — in the `-raw`
+ * ordering — the tour-language VALUE ("CZ") appears BEFORE its own "Jazyk
+ * prohlídky" label, with the footer line first. Every field below is
+ * therefore anchored to its own distinguishing SHAPE or its own LABEL's
+ * proximity (via the EXISTING goldenToursFindValueNearestLabel, reused
+ * as-is, never reimplemented), rather than to a fixed line/field order.
+ *
+ * ISSUE VS. VISIT DISAMBIGUATION (D-06) — TWO safety throws: the ticket
+ * carries TWO "DD.MM.YYYY HH:MM"-shaped timestamps, the VISIT (what the
+ * event needs) and the "Datum vystavení" ISSUE/purchase timestamp (the
+ * ticket's own print time, which must never become the event time). The
+ * issue occurrence is located by PROXIMITY to COLOSSEUM_NPU_ISSUE_LABEL via
+ * goldenToursFindValueNearestLabel; the visit is the FIRST occurrence, in
+ * TEXT order, whose value differs from the issue's. Throws if: no visit
+ * occurrence exists at all; the label is absent and 2 or more DISTINCT
+ * values are present (ambiguous — never guessed); or the resolved visit is
+ * chronologically EARLIER than the issue (labels swapped or misread). If
+ * the label is absent and exactly one distinct value is present, that
+ * value is the visit (no ambiguity possible).
+ *
+ * UNLABELED VENUE AND CIRCUIT (D-07) — anchored to the VISIT match's own
+ * line, since neither field carries its own label. CIRCUIT is the trimmed
+ * text on that same line, before the match — OPTIONAL, never throws when
+ * empty. VENUE is the nearest preceding non-empty line, skipping every line
+ * colosseumNpuLineIsKnownNonVenue recognizes as the ticket's own
+ * boilerplate/data. VENUE is REQUIRED: if the search exhausts every
+ * preceding line without finding one that is not empty and not known
+ * boilerplate — INCLUDING the case where the venue is merged onto the
+ * visit's own line (an unobserved OCR shape) and every genuinely preceding
+ * line is itself boilerplate — this throws loudly rather than ever
+ * returning the ticket code or a boilerplate line as the venue. eventName
+ * is `venue + ' - ' + circuit`, or `venue` alone when the circuit is empty.
+ *
+ * REQUIRED vs. OPTIONAL ANCHORS (D-05, D-07, D-08): the ticket code, the
+ * visit date/time and the venue are REQUIRED — each throws a controlled
+ * Error naming the missing/unrecognized field, with the COMPLETE raw OCR
+ * text appended, if not found. The circuit, the ticket-type/quantity line,
+ * the price and the tour language are OPTIONAL enrichments, simply omitted
+ * from the description/eventName when absent, never blocking event
+ * creation.
+ *
+ * "2 OS." MEANS ONE CODE, ONE EVENT (D-05): the ticket-type line's own
+ * quantity ("Základní 2 os.") names PERSONS sharing the ONE printed QR
+ * code, never separate tickets — this parser (and the shared DEDUP SAFETY
+ * NET above) always produces exactly one event per ticket code, regardless
+ * of how many people that code covers.
+ *
+ * NO END TIME, SO THE 2-HOUR DEFAULT APPLIES (D-09): this ticket never
+ * carries an end time or duration, so `parsedTicket.end` is never set, and
+ * buildTicketCalendarEventResource's shared DEFAULT_EVENT_DURATION_MINUTES
+ * (2 hours) fallback applies — the same as enigoo.cz and Golden Tours. No
+ * NPÚ-specific tour length is invented.
+ *
+ * THE INERT SECOND ARGUMENT (D-10): `subject` is accepted for PDF/OCR
+ * PARSER CONTRACT compatibility (the same contract Golden Tours' own
+ * parser extended, quick-261120-ue1, D-06) but is NEVER READ — the fixed,
+ * generic "Potvrzení nákupu" subject carries no order number or venue, so
+ * there is nothing useful to extract from it. `parseColosseumNpuTicketText
+ * (text, subject)` and `parseColosseumNpuTicketText(text)` always return
+ * identical results.
+ *
+ * FIXTURE-PROVENANCE LIVE RISK (D-13): the three fixtures this parser is
+ * tested against are EXTRACTED `pdftotext` text-layer orderings of the
+ * real ticket — a real improvement on Golden Tours' own RECONSTRUCTED
+ * fixture (debug/golden-tours-no-event) — but they are STILL NOT Google
+ * Drive OCR output. Drive's own line merges, diacritic handling, the "§"
+ * character (rendered "$" in this PDF's own text layer) and the spacing
+ * inside the 11-digit code may all differ live. The owner's live
+ * verification (this plan's Task 3 human-check) is the authority on
+ * whether the real OCR text satisfies every required anchor above.
+ *
+ * Returns `{ eventName, location, year, month, day, hour, minute,
+ * ticketIdentifier, description }` (month zero-indexed).
+ *
+ * DIAGNOSTIC-ON-FAILURE: every throw below appends the COMPLETE raw `text`
+ * argument, matching parseEnigooTicketText's and parseGoldenToursTicketText's
+ * own established discipline. Pure, no GAS globals.
+ */
+function parseColosseumNpuTicketText(text) {
+  const rawText = String(text || '');
+
+  // REQUIRED anchor 1: the ticket code (D-05) — the FIRST standalone run of
+  // 10 or more digits, never the 8-digit IČO/receipt numbers.
+  const codeMatch = COLOSSEUM_NPU_TICKET_CODE_PATTERN.exec(rawText);
+  if (!codeMatch) {
+    throw new Error('Unrecognized Colosseum/NPÚ ticket text: no ticket code (a standalone run of 10 or more digits) found. Full extracted text:\n' + rawText);
+  }
+  const ticketIdentifier = codeMatch[0];
+
+  // REQUIRED anchor 2: the visit date/time, disambiguated from the issue/
+  // purchase timestamp (D-06). See this function's own JSDoc above for the
+  // full disambiguation rule and both safety throws.
+  const allDateTimeMatches = colosseumNpuCollectDateTimeMatches(rawText);
+  const issueLabelIndex = rawText.indexOf(COLOSSEUM_NPU_ISSUE_LABEL);
+
+  let issueComponents = null;
+  let visitComponents = null;
+
+  if (issueLabelIndex !== -1) {
+    const issueMatch = goldenToursFindValueNearestLabel(rawText, COLOSSEUM_NPU_ISSUE_LABEL, COLOSSEUM_NPU_DATETIME_PATTERN);
+    if (!issueMatch) {
+      throw new Error('Unrecognized Colosseum/NPÚ ticket text: no date/time pattern found. Full extracted text:\n' + rawText);
+    }
+    issueComponents = colosseumNpuDateTimeFromMatch(issueMatch);
+
+    for (let i = 0; i < allDateTimeMatches.length; i++) {
+      const candidate = colosseumNpuDateTimeFromMatch(allDateTimeMatches[i]);
+      if (!colosseumNpuDateTimeEquals(candidate, issueComponents)) {
+        visitComponents = candidate;
+        break;
+      }
+    }
+    if (!visitComponents) {
+      throw new Error(
+        'Unrecognized Colosseum/NPÚ ticket text: no visit date/time found distinct from the "Datum vystavení" issue timestamp. Full extracted text:\n' +
+          rawText
+      );
+    }
+
+    if (colosseumNpuDateTimeIsEarlier(visitComponents, issueComponents)) {
+      throw new Error(
+        'Unrecognized Colosseum/NPÚ ticket text: the visit date/time is chronologically EARLIER than the "Datum vystavení" issue timestamp (labels may be swapped or misread). Full extracted text:\n' +
+          rawText
+      );
+    }
+  } else {
+    if (allDateTimeMatches.length === 0) {
+      throw new Error('Unrecognized Colosseum/NPÚ ticket text: no date/time pattern found. Full extracted text:\n' + rawText);
+    }
+
+    const distinctValues = [];
+    for (let j = 0; j < allDateTimeMatches.length; j++) {
+      const candidate = colosseumNpuDateTimeFromMatch(allDateTimeMatches[j]);
+      const alreadySeen = distinctValues.some(function (seen) {
+        return colosseumNpuDateTimeEquals(seen, candidate);
+      });
+      if (!alreadySeen) {
+        distinctValues.push(candidate);
+      }
+    }
+
+    if (distinctValues.length > 1) {
+      throw new Error(
+        'Unrecognized Colosseum/NPÚ ticket text: the "Datum vystavení" label was not found and multiple distinct date/time values are present (ambiguous). Full extracted text:\n' +
+          rawText
+      );
+    }
+    visitComponents = distinctValues[0];
+  }
+
+  if (visitComponents.hour < 0 || visitComponents.hour > 23) {
+    throw new Error('Hour out of range (0-23) in Colosseum/NPÚ ticket date/time match. Full extracted text:\n' + rawText);
+  }
+  if (visitComponents.minute < 0 || visitComponents.minute > 59) {
+    throw new Error('Minute out of range (0-59) in Colosseum/NPÚ ticket date/time match. Full extracted text:\n' + rawText);
+  }
+
+  // REQUIRED anchor 3: venue, and OPTIONAL circuit — both anchored to the
+  // visit match's own line (D-07). See this function's own JSDoc above.
+  const lines = colosseumNpuSplitLinesWithOffsets(rawText);
+  const visitLineIndex = colosseumNpuFindLineIndexContaining(lines, visitComponents.index);
+  if (visitLineIndex === -1) {
+    throw new Error('Unrecognized Colosseum/NPÚ ticket text: could not locate the visit date/time\'s own line. Full extracted text:\n' + rawText);
+  }
+  const visitLine = lines[visitLineIndex];
+
+  const circuit = rawText.slice(visitLine.start, visitComponents.index).trim();
+
+  let venue = null;
+  for (let lineIndex = visitLineIndex - 1; lineIndex >= 0; lineIndex--) {
+    const candidateLine = lines[lineIndex].text.trim();
+    if (!candidateLine) {
+      continue;
+    }
+    if (colosseumNpuLineIsKnownNonVenue(candidateLine)) {
+      continue;
+    }
+    venue = candidateLine;
+    break;
+  }
+  if (!venue) {
+    throw new Error('Unrecognized Colosseum/NPÚ ticket text: no venue line found. Full extracted text:\n' + rawText);
+  }
+
+  const eventName = circuit ? venue + ' - ' + circuit : venue;
+
+  // OPTIONAL enrichment: ticket-type/quantity line (D-08). "2 os." means 2
+  // PERSONS sharing this one code, never 2 tickets/events.
+  const ticketTypeMatch = COLOSSEUM_NPU_TICKET_TYPE_PATTERN.exec(rawText);
+  const ticketTypeLine = ticketTypeMatch ? ticketTypeMatch[0].trim() : null;
+
+  // OPTIONAL enrichment: price (D-08).
+  const priceMatch = COLOSSEUM_NPU_PRICE_PATTERN.exec(rawText);
+  const priceAmount = priceMatch ? priceMatch[1] : null;
+
+  // OPTIONAL enrichment: tour language (D-08) — nearest-by-distance to its
+  // own label, searched within a bounded window either side of the label's
+  // own position (the value can land before OR after the label, per
+  // fixture C's own scrambled ordering).
+  let languageToken = null;
+  const languageLabelIndex = rawText.indexOf(COLOSSEUM_NPU_LANGUAGE_LABEL);
+  if (languageLabelIndex !== -1) {
+    const windowStart = Math.max(0, languageLabelIndex - COLOSSEUM_NPU_LANGUAGE_LABEL_SEARCH_WINDOW);
+    const windowEnd = Math.min(
+      rawText.length,
+      languageLabelIndex + COLOSSEUM_NPU_LANGUAGE_LABEL.length + COLOSSEUM_NPU_LANGUAGE_LABEL_SEARCH_WINDOW
+    );
+    const languageWindow = rawText.slice(windowStart, windowEnd);
+    const languageMatch = goldenToursFindValueNearestLabel(languageWindow, COLOSSEUM_NPU_LANGUAGE_LABEL, COLOSSEUM_NPU_LANGUAGE_TOKEN_PATTERN);
+    if (languageMatch) {
+      languageToken = languageMatch[0];
+    }
+  }
+
+  const descriptionParagraphs = [];
+  if (ticketTypeLine) {
+    descriptionParagraphs.push(ticketTypeLine);
+  }
+  if (priceAmount) {
+    descriptionParagraphs.push('Cena: ' + priceAmount + ' Kč');
+  }
+  if (languageToken) {
+    descriptionParagraphs.push('Jazyk prohlídky: ' + languageToken);
+  }
+  descriptionParagraphs.push('Kód vstupenky: ' + ticketIdentifier);
+
+  return {
+    eventName: eventName,
+    location: venue,
+    year: visitComponents.year,
+    month: visitComponents.month,
+    day: visitComponents.day,
+    hour: visitComponents.hour,
+    minute: visitComponents.minute,
     ticketIdentifier: ticketIdentifier,
     description: descriptionParagraphs.join('\n\n'),
   };
@@ -3700,6 +4166,11 @@ const TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL = {
   // The tenth portal, Golden Tours (quick-261120-ue1) -- the SECOND
   // PDF/OCR-sourced portal ever, after enigoo.cz.
   'assistant@curatedplanet.com': parseGoldenToursTicketText,
+  // The eleventh portal, Colosseum/NPÚ (quick-261210-w1v) -- the THIRD
+  // PDF/OCR-sourced portal ever, the first where only ONE of several PDFs
+  // on the message is the real ticket (see
+  // TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL below).
+  'vstupenky.npu@colosseum.eu': parseColosseumNpuTicketText,
 };
 
 /**
@@ -4267,6 +4738,137 @@ function findGooutTicketPdfAttachment(message) {
   }
 
   return null;
+}
+
+// COLOSSEUM_NPU_TICKET_PDF_NAME_MARKER (D-04, quick-261210-w1v) — the real
+// ticket filename ("Vstupenky.pdf") contains this literal, matched
+// case-insensitively as a substring.
+const COLOSSEUM_NPU_TICKET_PDF_NAME_MARKER = 'vstupenk';
+
+// COLOSSEUM_NPU_NON_TICKET_PDF_NAME_PATTERN (D-04, quick-261210-w1v) — the
+// FALLBACK deny-list, consulted only when NO PDF matches the positive
+// marker above: the tax receipt ("Doklad.pdf") and the terms-and-conditions
+// PDF ("Obchodní podmínky.pdf", whose name may reach `getName()` still
+// RFC 2047-encoded per this plan's own MIME facts). ASCII-only markers, so
+// an undecoded RFC 2047 name can never accidentally match this pattern and
+// get wrongly excluded — it instead falls through the fallback and gets
+// ADMITTED, which is the deliberately cheaper failure (see this finder's
+// own JSDoc below).
+const COLOSSEUM_NPU_NON_TICKET_PDF_NAME_PATTERN = /doklad|obchodn/i;
+
+/**
+ * findColosseumNpuTicketPdfAttachments (D-04, quick-261210-w1v) —
+ * Colosseum/NPÚ's own PDF-mode admission finder: the FIRST PDF/OCR-sourced
+ * portal where the confirmation carries SEVERAL PDFs (a ticket, a tax
+ * receipt and a terms-and-conditions document) and only ONE is the real
+ * ticket. Unlike every prior ticket-PDF finder in this file (which each
+ * pick ONE attachment for the OPTIONAL `insertPdfIntoEvent` path), this
+ * finder decides WHICH PDFs become OCR jobs at all — see
+ * TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL below for why
+ * that is a separate registry from TICKET_BODY_MODE_PDF_FINDERS_BY_IDENTIFYING_EMAIL.
+ *
+ * TWO RULES, in order:
+ *   1. PRIMARY: every PDF (via findTicketPdfAttachments) whose lowercased
+ *      name contains COLOSSEUM_NPU_TICKET_PDF_NAME_MARKER ("vstupenk"). If
+ *      at least one matches, return EXACTLY those.
+ *   2. FALLBACK, only when NONE match rule 1: every PDF whose name does
+ *      NOT match COLOSSEUM_NPU_NON_TICKET_PDF_NAME_PATTERN.
+ *
+ * LIVE CAVEAT (RFC 2047): the real terms-and-conditions PDF's name arrives
+ * only via an RFC 2047-encoded `Content-Type name=` MIME parameter INSIDE
+ * a quoted parameter (technically non-compliant) — the same LIVE CAVEAT
+ * smsticket.cz's own finder documents. GAS's `getName()` may return it
+ * still undecoded. A POSITIVE primary rule is used (rather than a
+ * deny-list alone) precisely because an undecoded name could otherwise
+ * slip past a deny-list — the positive rule ignores that PDF's name
+ * entirely, since it never contains "vstupenk" encoded or not.
+ *
+ * WHY A FALLBACK, NOT "NO FALLBACK" (unlike GoOut's own
+ * findGooutTicketPdfAttachment above): in PDF/OCR mode, missing the ticket
+ * PDF entirely means NO event and NO notification — the silent failure
+ * this project's core value forbids. Admitting a wrong PDF instead fails
+ * LOUDLY: this sender's REQUIRED anchors (ticket code, visit date/time,
+ * venue) cannot be satisfied by receipt or terms text, so the parser
+ * throws with the complete OCR text in the owner's failure notification.
+ * That cost asymmetry is the REVERSE of GoOut's body-mode attachment
+ * finder (where a missing attachment just means no Calendar attachment —
+ * the event itself is unaffected), which is why GoOut's "no fallback" rule
+ * does not carry over here.
+ *
+ * WHY A PRE-OCR FILENAME GATE, NOT A POST-OCR CONTENT GATE: OCR'ing all
+ * three PDFs on every email would be wasteful, and a content gate that
+ * quietly skips "non-ticket-looking" OCR text would ALSO quietly skip a
+ * genuine ticket whose OCR text happened not to match — again a silent
+ * failure. The parser's own required anchors already perform the
+ * content-shape check, loudly, after admission.
+ *
+ * Pure, no GAS globals.
+ */
+function findColosseumNpuTicketPdfAttachments(message) {
+  const pdfAttachments = findTicketPdfAttachments(message);
+
+  const primaryMatches = pdfAttachments.filter(function (attachment) {
+    const name = (attachment.getName() || '').toLowerCase();
+    return name.indexOf(COLOSSEUM_NPU_TICKET_PDF_NAME_MARKER) !== -1;
+  });
+  if (primaryMatches.length > 0) {
+    return primaryMatches;
+  }
+
+  return pdfAttachments.filter(function (attachment) {
+    const name = attachment.getName() || '';
+    return !COLOSSEUM_NPU_NON_TICKET_PDF_NAME_PATTERN.test(name);
+  });
+}
+
+/**
+ * TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL (D-03,
+ * quick-261210-w1v) — the local (single-file) registry mapping a
+ * PDF/OCR-sourced ticketing portal's `identifyingEmail` to a function
+ * `(message) -> GmailAttachment[]` that selects WHICH PDF attachments on
+ * the message become OCR jobs at all. Consulted by BOTH
+ * resolveTicketProcessingJobs's 'pdf' branch AND
+ * TICKETING_PORTALS_ACTION.appliesTo condition (a) — via the shared
+ * findTicketPdfModeAttachments helper below — so the two admission gates
+ * can never disagree about which PDFs qualify (the same reasoning already
+ * proven by the shared ticketBodyLooksProcessable for body-mode content
+ * detectors).
+ *
+ * DISTINCT FROM TICKET_BODY_MODE_PDF_FINDERS_BY_IDENTIFYING_EMAIL above,
+ * deliberately a SEPARATE registry rather than an extension of that one:
+ * that registry picks ONE file to attach in body/ics mode (an OPTIONAL
+ * enrichment — a missing match just means no Calendar attachment), while
+ * THIS registry decides WHICH PDFs become OCR jobs in PDF/OCR mode AT ALL
+ * (missing the right one means no event, no notification).
+ *
+ * DELIBERATE ABSENCE: there is NO 'no-reply@enigoo.cz' key and NO
+ * 'assistant@curatedplanet.com' (Golden Tours) key here — both portals'
+ * confirmations carry exactly the PDFs that ARE tickets, so they keep
+ * processing EVERY PDF on the message via findTicketPdfAttachments,
+ * byte-for-byte unchanged (see findTicketPdfModeAttachments below).
+ */
+const TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL = {
+  'vstupenky.npu@colosseum.eu': findColosseumNpuTicketPdfAttachments,
+};
+
+/**
+ * findTicketPdfModeAttachments (D-03, quick-261210-w1v) — the shared pure
+ * helper both PDF-mode admission gates (resolveTicketProcessingJobs's
+ * 'pdf' branch and TICKETING_PORTALS_ACTION.appliesTo condition (a)) call:
+ * returns `TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL[senderKey]
+ * (message)` when a finder is registered for `senderKey`, or
+ * `findTicketPdfAttachments(message)` (the generic "every PDF" rule)
+ * otherwise. DELIBERATE ABSENCE: enigoo.cz and Golden Tours have no
+ * registered finder, so this is a byte-for-byte no-op for both — they keep
+ * seeing every PDF on the message exactly as before this registry existed.
+ * Pure, no GAS globals.
+ */
+function findTicketPdfModeAttachments(message, senderKey) {
+  const finder = TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL[senderKey];
+  if (finder) {
+    return finder(message);
+  }
+  return findTicketPdfAttachments(message);
 }
 
 /**
@@ -4935,7 +5537,12 @@ function resolveTicketProcessingJobs(messages, portals) {
     const senderKey = ticketingExtractEmailAddress(portal.identifyingEmail);
 
     if (TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL[senderKey]) {
-      const pdfAttachments = findTicketPdfAttachments(message);
+      // quick-261210-w1v (D-03): per-sender PDF selection, via the shared
+      // findTicketPdfModeAttachments helper -- a no-op for every sender with
+      // no registered finder (see TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL's
+      // own JSDoc), so enigoo.cz and Golden Tours still see every PDF on the
+      // message exactly as before.
+      const pdfAttachments = findTicketPdfModeAttachments(message, senderKey);
       for (let j = 0; j < pdfAttachments.length; j++) {
         jobs.push({ mode: 'pdf', attachment: pdfAttachments[j], portal: portal, message: message });
       }
@@ -5709,6 +6316,13 @@ const TICKETING_PORTALS_ACTION = {
    * mode at all — claimed, not skipped, so run can fail loudly instead of the
    * thread being labeled processed in silence. See
    * findUnhandledTicketingPortalSenders.
+   *
+   * quick-261210-w1v (D-03): condition (a)'s PDF-attachment check now goes
+   * through the shared findTicketPdfModeAttachments helper (per-sender PDF
+   * selection) instead of calling findTicketPdfAttachments directly, so this
+   * gate can never disagree with resolveTicketProcessingJobs's own 'pdf'
+   * branch about which PDFs qualify a message. A no-op for every sender with
+   * no registered finder.
    */
   appliesTo: function (thread) {
     const messages = thread.getMessages();
@@ -5721,7 +6335,7 @@ const TICKETING_PORTALS_ACTION = {
 
       const senderKey = ticketingExtractEmailAddress(portal.identifyingEmail);
 
-      if (TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL[senderKey] && findTicketPdfAttachments(messages[i]).length > 0) {
+      if (TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL[senderKey] && findTicketPdfModeAttachments(messages[i], senderKey).length > 0) {
         return true;
       }
       if (TICKET_BODY_PARSERS_BY_IDENTIFYING_EMAIL[senderKey] && ticketBodyLooksProcessable(messages[i], senderKey)) {
@@ -5918,6 +6532,11 @@ if (typeof module !== 'undefined' && module.exports) {
     // debug/golden-tours-no-event: the real-OCR scrambled-reading-order
     // fix's own shared helper (Travel Date / Meeting Time nearest-match).
     goldenToursFindValueNearestLabel: goldenToursFindValueNearestLabel,
+    // The eleventh portal, Colosseum/NPÚ (quick-261210-w1v)
+    parseColosseumNpuTicketText: parseColosseumNpuTicketText,
+    findColosseumNpuTicketPdfAttachments: findColosseumNpuTicketPdfAttachments,
+    findTicketPdfModeAttachments: findTicketPdfModeAttachments,
+    TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL: TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL,
   };
 }
 

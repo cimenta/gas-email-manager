@@ -32,7 +32,11 @@
  * rendering, since every text rendering strips the attributes that
  * microdata lives in. Since quick-261120-ue1, a SECOND PDF/OCR-sourced
  * portal (Golden Tours) exists alongside enigoo.cz — the first to use the
- * PDF/OCR PARSER CONTRACT's new inert second (subject) argument.
+ * PDF/OCR PARSER CONTRACT's new inert second (subject) argument. Since
+ * quick-261210-w1v, a THIRD PDF/OCR-sourced portal (Colosseum/NPÚ) exists
+ * — the first where the confirmation carries several PDFs and only one is
+ * the real ticket, selected before upload/OCR by a new per-sender PDF-mode
+ * attachment-finder registry.
  */
 const TICKETING_PORTALS_ACTION_CONFIG = {
   // Cross-cutting per-action enable/disable toggle, same convention as
@@ -63,7 +67,7 @@ const TICKETING_PORTALS_ACTION_CONFIG = {
   // whether it then survives in the permanent folder + becomes a real
   // Calendar attachment, or is deleted).
   //
-  // The shipped default seeds TEN entries: enigoo.cz (the original portal
+  // The shipped default seeds ELEVEN entries: enigoo.cz (the original portal
   // this feature was built from, PDF/OCR-sourced — see the sibling action
   // file's parseEnigooTicketText), Kino Art (kinoart.cz, a Czech cinema,
   // added quick-260731-kar, BODY-SOURCED — see the sibling action file's
@@ -85,21 +89,25 @@ const TICKETING_PORTALS_ACTION_CONFIG = {
   // buildWebticketParsedTicket), GoOut (info@mg.goout.net, added
   // quick-261029-pmx, BODY-SOURCED from the schema.org EventReservation
   // microdata in its raw HTML — see the sibling action file's
-  // parseGooutTicketHtml), and Golden Tours (assistant@curatedplanet.com,
+  // parseGooutTicketHtml), Golden Tours (assistant@curatedplanet.com,
   // added quick-261120-ue1, PDF/OCR-sourced, the SECOND portal to use this
   // mode after enigoo.cz — see the sibling action file's
-  // parseGoldenToursTicketText). The first five entries, the seventh AND
+  // parseGoldenToursTicketText), and Colosseum/NPÚ
+  // (vstupenky.npu@colosseum.eu, added quick-261210-w1v, PDF/OCR-sourced,
+  // the THIRD portal to use this mode — see the sibling action file's
+  // parseColosseumNpuTicketText). The first five entries, the seventh AND
   // THE NINTH ship with calendarId left null and insertPdfIntoEvent left
   // false — the owner fills in the real calendar ID and decides the
   // attachment toggle live, per entry, via rebuildScriptProperties() +
   // Script Properties, matching the now-established settings workflow
   // (never committed to git — same placeholder-calendar-ID convention as
-  // CONFIG.calendarId itself). The SIXTH, EIGHTH AND TENTH entries
-  // (Ticketportal.cz, WebTicket.cz and Golden Tours) ship with
-  // insertPdfIntoEvent TRUE — an owner decision, not a placeholder: all
-  // three portals' ticket PDFs also supply the dedup ticketIdentifier (see
-  // TICKETPORTAL.CZ, WEBTICKET.CZ and GOLDEN TOURS below), so there is no
-  // reason to ship any of them off. The NINTH entry (GoOut) stays false.
+  // CONFIG.calendarId itself). The SIXTH, EIGHTH, TENTH AND ELEVENTH
+  // entries (Ticketportal.cz, WebTicket.cz, Golden Tours and Colosseum/
+  // NPÚ) ship with insertPdfIntoEvent TRUE — an owner decision, not a
+  // placeholder: all four portals' ticket PDFs also supply the dedup
+  // ticketIdentifier (see TICKETPORTAL.CZ, WEBTICKET.CZ, GOLDEN TOURS and
+  // COLOSSEUM / NPÚ below), so there is no reason to ship any of them off.
+  // The NINTH entry (GoOut) stays false.
   //
   // FEVER (hello@feverup.com): the sender also sends ordinary marketing
   // mail, which is why a content detector (feverTextHasPurchaseDetails) is
@@ -274,6 +282,47 @@ const TICKETING_PORTALS_ACTION_CONFIG = {
   // OCR'd text against this parser's anchors before trusting the fixture
   // tests as proof the real pipeline works.
   //
+  // COLOSSEUM / NPÚ (vstupenky.npu@colosseum.eu, quick-261210-w1v): PDF/OCR-
+  // SOURCED, the ELEVENTH portal, the THIRD to use this mode (after
+  // enigoo.cz and Golden Tours). The confirmation's own body says outright
+  // that it is not the e-ticket ("Toto není e-vstupenka. E-vstupenku
+  // naleznete v příloze.") and carries no date or time at all — every real
+  // detail (venue, circuit, visit date/time, the dedup identifier) lives
+  // only in the attached Vstupenky.pdf, read through the EXISTING Drive/OCR
+  // pipeline unchanged. This is the FIRST PDF/OCR portal whose confirmation
+  // carries SEVERAL PDFs where only ONE is the real ticket: Vstupenky.pdf
+  // (the ticket), Doklad.pdf (a tax receipt) and a terms-and-conditions PDF
+  // — a new per-sender PDF-mode attachment-finder registry
+  // (TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL in the sibling
+  // action file) picks out the ticket PDF BEFORE any Drive upload/OCR
+  // happens, so the receipt and terms PDFs are never uploaded, OCR'd or
+  // attached. Dedup is keyed on the ticket's OWN printed QR code number —
+  // the FIRST standalone run of 10 or more digits — never the e-shop
+  // purchase number (body-only, never read by this mode) and never the tax
+  // receipt's own number. "2 os." (2 persons) on one printed code still
+  // yields exactly ONE event, never one per person. No end time exists, so
+  // the shared 2-hour DEFAULT_EVENT_DURATION_MINUTES default applies, same
+  // as enigoo.cz and Golden Tours. insertPdfIntoEvent ships TRUE below: the
+  // ticket PDF is both the real entry credential (its own QR code) and the
+  // source of the dedup ticketIdentifier, so there is no placeholder reason
+  // to ship it off. NO content detector is registered for this sender,
+  // despite colosseum.eu's own scope beyond this one NPÚ sample being
+  // unconfirmed (it is a shared platform, Perfect System, s.r.o. — other
+  // institutions on it would send from their OWN addresses, which are not
+  // matched here and would each need their own TICKETING_PORTALS entry,
+  // added LATER from a real sample of theirs, never pre-registered
+  // speculatively) — per this codebase's own FAIL-OPEN-BY-DESIGN,
+  // discovered-live philosophy; every REQUIRED anchor already fails loudly
+  // with the complete raw OCR text in the owner's failure-notification
+  // email if this sender is ever observed sending something that isn't a
+  // Colosseum/NPÚ ticket. FIXTURE-PROVENANCE CAVEAT (D-13): this plan's own
+  // three test fixtures are EXTRACTED real pdftotext text-layer orderings
+  // of the real ticket — a real improvement on Golden Tours' own
+  // RECONSTRUCTED fixture — but they are STILL NOT Google Drive OCR
+  // output; the owner's live checkpoint must specifically compare the real
+  // OCR'd text against this parser's anchors before trusting the fixture
+  // tests as proof the real pipeline works.
+  //
   // Script Property override: 07-action-ticketing-portals-TICKETING_PORTALS
   // (json — array of {identifyingEmail, calendarId, insertPdfIntoEvent}
   // objects).
@@ -283,7 +332,7 @@ const TICKETING_PORTALS_ACTION_CONFIG = {
   // src/05-action-cfg-ics-import.js for the exact same JSON-vs-JS-object-
   // literal pitfall a real owner mistake already hit once for that other
   // JSON-typed setting):
-  // [{"identifyingEmail":"no-reply@enigoo.cz","calendarId":"abc123@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"rezervace@kinoart.cz","calendarId":"def456@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"noreply@ticketmaster.cz","calendarId":"ghi789@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"no-reply@app.entradio.cz","calendarId":"jkl012@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"hello@feverup.com","calendarId":"mno345@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"vstupenky@ticketportal.cz","calendarId":"pqr678@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"info@smsticket.cz","calendarId":"stu901@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"automat@webticket.cz","calendarId":"vwx234@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"info@mg.goout.net","calendarId":"yza567@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"assistant@curatedplanet.com","calendarId":"bcd890@group.calendar.google.com","insertPdfIntoEvent":true}]
+  // [{"identifyingEmail":"no-reply@enigoo.cz","calendarId":"abc123@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"rezervace@kinoart.cz","calendarId":"def456@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"noreply@ticketmaster.cz","calendarId":"ghi789@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"no-reply@app.entradio.cz","calendarId":"jkl012@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"hello@feverup.com","calendarId":"mno345@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"vstupenky@ticketportal.cz","calendarId":"pqr678@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"info@smsticket.cz","calendarId":"stu901@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"automat@webticket.cz","calendarId":"vwx234@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"info@mg.goout.net","calendarId":"yza567@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"assistant@curatedplanet.com","calendarId":"bcd890@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"vstupenky.npu@colosseum.eu","calendarId":"efg123@group.calendar.google.com","insertPdfIntoEvent":true}]
   get ticketingPortals() {
     return getJsonSetting(
       '07-action-ticketing-portals-TICKETING_PORTALS',
@@ -298,6 +347,7 @@ const TICKETING_PORTALS_ACTION_CONFIG = {
         { identifyingEmail: 'automat@webticket.cz', calendarId: null, insertPdfIntoEvent: true },
         { identifyingEmail: 'info@mg.goout.net', calendarId: null, insertPdfIntoEvent: false },
         { identifyingEmail: 'assistant@curatedplanet.com', calendarId: null, insertPdfIntoEvent: true },
+        { identifyingEmail: 'vstupenky.npu@colosseum.eu', calendarId: null, insertPdfIntoEvent: true },
       ],
       isValidTicketingPortalsShape
     );
