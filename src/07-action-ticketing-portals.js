@@ -32,6 +32,15 @@
  *     PDF/OCR-sourced portal (enigoo.cz, Golden Tours) is unaffected — the
  *     registry has no key for either of them, so they keep processing
  *     every PDF on the message exactly as before.
+ *     Since debug/enigoo-open-validity-no-time, enigoo.cz ALSO handles
+ *     OPEN-VALIDITY tickets (no visit date/time at all, only a "Valid
+ *     until" date): one ALL-DAY expiry-reminder event on that last valid
+ *     day, titled by the message subject, located by the "ADDRESS" line of
+ *     the organizer's HTML body. That body reaches the parser as the PARSER
+ *     CONTRACT's opt-in THIRD argument, only for senders in
+ *     TICKET_PDF_MODE_BODY_HTML_SENDERS (see ticketingInvokePdfTextParser);
+ *     every other PDF/OCR-sourced portal is still called with exactly
+ *     (text, subject).
  *   - Body-sourced (e.g. Kino Art, Ticketmaster CZ): the event data is
  *     parsed directly from the email's plain-text body. When that body is
  *     BLANK (smsticket.cz, quick-261026-ma6: its real text/plain MIME part
@@ -88,6 +97,9 @@
  * Colosseum/NPÚ's (quick-261210-w1v) identifier is likewise the ticket's
  * own printed QR code number — never the e-shop purchase number (body-only,
  * never read by this mode) and never the tax receipt's own number.
+ * enigoo.cz's OPEN-VALIDITY tickets (debug/enigoo-open-validity-no-time) use
+ * the FIRST page's printed "ID:" number — read from the ticket text, never
+ * from the HTML body this branch also receives.
  *
  * ALL PORTAL-SPECIFIC PARSING LOGIC LIVES IN THIS ONE FILE: every parser is
  * a clearly-separated, well-named function/section within THIS file (e.g.
@@ -128,8 +140,11 @@
  *      is false: delete the temp PDF file too — nothing is left in
  *      EITHER Drive folder when this toggle is off.
  *   7. Parse the extracted OCR text via the matched portal's parser
- *      function (TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL) to get
- *      `{ eventName, location, year, month, day, hour, minute }`.
+ *      function (TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL), always called
+ *      through ticketingInvokePdfTextParser, to get
+ *      `{ eventName, location, year, month, day, hour, minute }` — or, for
+ *      an all-day ticket (enigoo.cz open validity), `{ eventName, location,
+ *      year, month, day, allDay: true }` with no hour/minute.
  *   8. Build and insert a Calendar event resource (`summary`, `location`,
  *      `start`/`end`) into the portal's configured `calendarId`. When a
  *      portal's parsed ticket has no explicit end time, a fixed
@@ -162,7 +177,10 @@
  * offset-qualified, so its parser sets `parsedTicket.utcOffset`, which
  * buildTicketCalendarEventResource appends verbatim to BOTH the start and
  * end `dateTime` strings — a no-op for every other portal, which never
- * sets this field.
+ * sets this field. SECOND EXCEPTION (debug/enigoo-open-validity-no-time): an
+ * all-day parsed ticket (`allDay: true`) has no wall-clock time at all —
+ * buildTicketCalendarEventResource emits `{ date }` start/end (end
+ * exclusive) with no `timeZone`.
  *
  * OAUTH SCOPES (see src/appsscript.json):
  *   - `https://www.googleapis.com/auth/drive` (the BROADER scope, not the
@@ -287,8 +305,28 @@ function resolveTicketingCalendarId(portal, defaultCalendarId) {
  * the diagnostic artifact, with no extra manual step required from the
  * owner. This diagnostic is generic to ANY future ticketing-portal parsing
  * failure, not specific to any one incident.
+ *
+ * OPEN-VALIDITY TICKETS (debug/enigoo-open-validity-no-time): everything
+ * above describes the DATED (scheduled-performance) ticket, which stays the
+ * FIRST path tried and is unchanged. Some organizers sell OPEN-VALIDITY
+ * passes through enigoo.cz instead (first seen: DECOLED s.r.o.'s "STORY OF
+ * LIGHTS" at Hrad Špilberk) -- no visit date/time exists anywhere in the
+ * message, only "Purchased: DD.MM.YYYY" and "Valid until: D. M. YYYY", and
+ * the event name/venue are printed only as images that Drive OCR never
+ * extracts. When the `DD.MM.YYYY HH:MM` anchor is absent AND a "Valid
+ * until:" date is present, parseEnigooOpenValidityTicketText (below) builds
+ * ONE ALL-DAY event on that LAST valid day, as an expiry reminder (owner
+ * decision). Only that branch reads the two trailing arguments:
+ *   - `subject` (the PDF/OCR PARSER CONTRACT's second argument, D-06) is
+ *     the event name;
+ *   - `bodyHtml` (the contract's opt-in THIRD argument, passed only for
+ *     senders in TICKET_PDF_MODE_BODY_HTML_SENDERS -- see
+ *     ticketingInvokePdfTextParser) supplies the location from its
+ *     "ADDRESS" line, '' when absent.
+ * On the dated path both stay INERT, exactly as before. Text with NEITHER
+ * anchor still throws the original "no date/time pattern found" error.
  */
-function parseEnigooTicketText(text) {
+function parseEnigooTicketText(text, subject, bodyHtml) {
   const rawText = String(text || '');
 
   // Anchor 1: the date/time pattern, first occurrence across the whole
@@ -297,6 +335,14 @@ function parseEnigooTicketText(text) {
   // purchase).
   const dateTimeMatch = /(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d{1,2}):(\d{2})/.exec(rawText);
   if (!dateTimeMatch) {
+    // OPEN-VALIDITY BRANCH (debug/enigoo-open-validity-no-time): reached
+    // ONLY when the dated anchor above is absent AND a "Valid until:" date
+    // exists -- see parseEnigooOpenValidityTicketText. Anything else keeps
+    // throwing the original error below, unchanged.
+    const validUntilMatch = ENIGOO_VALID_UNTIL_PATTERN.exec(rawText);
+    if (validUntilMatch) {
+      return parseEnigooOpenValidityTicketText(rawText, validUntilMatch, subject, bodyHtml);
+    }
     throw new Error('Unrecognized enigoo.cz ticket text: no date/time pattern found. Full extracted text:\n' + rawText);
   }
 
@@ -356,6 +402,148 @@ function parseEnigooTicketText(text) {
     hour: hour,
     minute: minute,
     ticketIdentifier: ticketIdentifier,
+  };
+}
+
+// ENIGOO_VALID_UNTIL_PATTERN / ENIGOO_PURCHASED_PATTERN (debug/enigoo-open-
+// validity-no-time) -- the open-validity ticket's two date labels, as the
+// real ticket's text layer prints them ("Valid until: 10. 1. 2027",
+// "Purchased: 14.12.2026"). `\.\s*` accepts both the spaced and the
+// unspaced/zero-padded date shapes. No global flag: `.exec` always returns
+// the FIRST occurrence (every page of a multi-ticket purchase repeats both).
+const ENIGOO_VALID_UNTIL_PATTERN = /Valid until:\s*(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})/;
+const ENIGOO_PURCHASED_PATTERN = /Purchased:\s*(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})/;
+
+/**
+ * enigooExtractBodyAddress (debug/enigoo-open-validity-no-time) — the
+ * location source for an open-validity enigoo.cz ticket: renders `bodyHtml`
+ * (the message's raw HTML body) via ticketingHtmlToPlainText and returns the
+ * line immediately after a line that is exactly "ADDRESS" — the label
+ * DECOLED's own confirmation template uses ("ADDRESS" / "Hrad Špilberk,
+ * Špilberk 210/1, 662 24 Brno"). Returns '' — NEVER throws — when the body
+ * is missing/empty, has no such label, or the label is directly followed by
+ * another all-caps label (an empty address cell, whose blank line the
+ * renderer drops, would otherwise make the NEXT label, e.g. "HOW TO GET
+ * THERE", look like the address). Pure, no GAS globals.
+ */
+function enigooExtractBodyAddress(bodyHtml) {
+  const bodyText = ticketingHtmlToPlainText(bodyHtml);
+  const addressMatch = /(?:^|\n)ADDRESS\n([^\n]+)/.exec(bodyText);
+  if (!addressMatch) {
+    return '';
+  }
+
+  const address = addressMatch[1].trim();
+  return /^[A-Z ]+$/.test(address) ? '' : address;
+}
+
+/**
+ * enigooFormatDisplayDate — formats a `{ year, month, day }` (month
+ * zero-indexed) as the Czech-style "D. M. YYYY" the open-validity ticket
+ * itself prints ("10. 1. 2027"), for the event description. Pure.
+ */
+function enigooFormatDisplayDate(components) {
+  return components.day + '. ' + (components.month + 1) + '. ' + components.year;
+}
+
+/**
+ * parseEnigooOpenValidityTicketText (debug/enigoo-open-validity-no-time) —
+ * the OPEN-VALIDITY branch of parseEnigooTicketText, called ONLY by it, and
+ * only after its dated `DD.MM.YYYY HH:MM` anchor was NOT found and
+ * ENIGOO_VALID_UNTIL_PATTERN DID match (`validUntilMatch`). The real ticket's
+ * text layer, per page: "<ticket-type label>" / "Price: N CZK incl. 12% VAT"
+ * / "+ manipulation fee ..." / "Purchased: DD.MM.YYYY" / "Valid until: D. M.
+ * YYYY" / "ID: <n>" — no event name, no venue, no visit date/time.
+ *
+ * OWNER DECISION (2026-12-14): ONE all-day event on the LAST valid day only
+ * (the "Valid until" date) as an expiry reminder — never a range event,
+ * never per-weekday events. So the parsed ticket carries `allDay: true` and
+ * `{ year, month, day }` of that date, and NO hour/minute;
+ * buildTicketCalendarEventResource turns that into `{ date }` start/end,
+ * end EXCLUSIVE (the next day).
+ *
+ * Fields:
+ *   - year/month/day (REQUIRED): the FIRST "Valid until" date, validated as
+ *     a real calendar date (a Date.UTC round trip — "31. 4." or "29. 2." in
+ *     a non-leap year throw instead of silently rolling over).
+ *   - eventName (REQUIRED): `subject`, trimmed; when blank, the FIRST
+ *     ticket-type label (the text before the first "Price:", whitespace
+ *     collapsed, e.g. "Basic Fri–Sun"); both blank throws.
+ *   - location (OPTIONAL): enigooExtractBodyAddress(bodyHtml), '' when
+ *     absent — never a throw.
+ *   - ticketIdentifier (OPTIONAL, dedup key): the FIRST "ID: <digits>" —
+ *     the first ticket page's number, same one-event-per-purchase rule as
+ *     the dated path; `null` when absent. Read from the ticket text only,
+ *     never the body.
+ *   - description: an expiry-reminder note (always), "Purchased: D. M.
+ *     YYYY" (when present) and every distinct ticket ID in order (when
+ *     any), joined with '\n\n'.
+ *
+ * Every throw appends the COMPLETE raw text (DIAGNOSTIC-ON-FAILURE, same as
+ * parseEnigooTicketText). Pure, no GAS globals.
+ */
+function parseEnigooOpenValidityTicketText(rawText, validUntilMatch, subject, bodyHtml) {
+  const day = Number(validUntilMatch[1]);
+  const month = Number(validUntilMatch[2]) - 1;
+  const year = Number(validUntilMatch[3]);
+
+  const roundTrip = new Date(Date.UTC(year, month, day));
+  if (roundTrip.getUTCFullYear() !== year || roundTrip.getUTCMonth() !== month || roundTrip.getUTCDate() !== day) {
+    throw new Error(
+      'Unrecognized enigoo.cz open-validity ticket text: the "Valid until" date ' +
+        validUntilMatch[0] +
+        ' is not a real calendar date. Full extracted text:\n' +
+        rawText
+    );
+  }
+
+  let eventName = String(subject || '').trim();
+  if (!eventName) {
+    const priceIndex = rawText.indexOf('Price:');
+    eventName = priceIndex === -1 ? '' : rawText.slice(0, priceIndex).replace(/\s+/g, ' ').trim();
+  }
+  if (!eventName) {
+    throw new Error(
+      'Unrecognized enigoo.cz open-validity ticket text: no event name (the message subject is blank and no ticket-type label precedes "Price:"). Full extracted text:\n' +
+        rawText
+    );
+  }
+
+  const ticketIds = [];
+  const idPattern = /\bID:\s*(\d+)/g;
+  let idMatch;
+  while ((idMatch = idPattern.exec(rawText)) !== null) {
+    if (ticketIds.indexOf(idMatch[1]) === -1) {
+      ticketIds.push(idMatch[1]);
+    }
+  }
+
+  const descriptionParagraphs = [
+    'Open-validity ticket, valid until ' +
+      enigooFormatDisplayDate({ year: year, month: month, day: day }) +
+      '. This all-day event marks the LAST valid day (an expiry reminder), not a booked visit date.',
+  ];
+
+  const purchasedMatch = ENIGOO_PURCHASED_PATTERN.exec(rawText);
+  if (purchasedMatch) {
+    descriptionParagraphs.push(
+      'Purchased: ' +
+        enigooFormatDisplayDate({ year: Number(purchasedMatch[3]), month: Number(purchasedMatch[2]) - 1, day: Number(purchasedMatch[1]) })
+    );
+  }
+  if (ticketIds.length > 0) {
+    descriptionParagraphs.push('Ticket IDs: ' + ticketIds.join(', '));
+  }
+
+  return {
+    eventName: eventName,
+    location: enigooExtractBodyAddress(bodyHtml),
+    year: year,
+    month: month,
+    day: day,
+    allDay: true,
+    ticketIdentifier: ticketIds.length > 0 ? ticketIds[0] : null,
+    description: descriptionParagraphs.join('\n\n'),
   };
 }
 
@@ -4174,6 +4362,22 @@ const TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL = {
 };
 
 /**
+ * TICKET_PDF_MODE_BODY_HTML_SENDERS (debug/enigoo-open-validity-no-time) —
+ * the PDF/OCR-sourced portals whose registered text parser ALSO receives the
+ * message's RAW HTML body (`message.getBody()`, via ticketingMessageRawHtml)
+ * as a THIRD argument: the PDF/OCR PARSER CONTRACT's opt-in extension, the
+ * second after D-06's subject. Built for enigoo.cz's open-validity tickets
+ * (organizer DECOLED), whose venue address exists only in the email body.
+ * A sender NOT listed here keeps getting exactly `(text, subject)` and its
+ * body is never even read — see ticketingInvokePdfTextParser, the single
+ * call site.
+ *
+ * INVARIANT (tested): every entry here also has a
+ * TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL entry.
+ */
+const TICKET_PDF_MODE_BODY_HTML_SENDERS = ['no-reply@enigoo.cz'];
+
+/**
  * TICKET_ICS_MODE_SENDERS — the ICS-SOURCED counterpart to the two parser
  * registries above (quick-261005-orv, D-02; a second portal, WebTicket.cz,
  * added quick-261028-h1n, D-01). A portal in this list has its event data
@@ -5672,6 +5876,32 @@ function isDuplicateTicketPurchase(ticketIdentifier, calendarId) {
   return false;
 }
 
+/**
+ * buildTicketAllDayBoundaries (debug/enigoo-open-validity-no-time) — for an
+ * all-day parsed ticket (`{ year, month, day }`, month zero-indexed),
+ * returns `{ start: { date }, end: { date } }` with `'YYYY-MM-DD'` strings:
+ * the ticket's own day, and END EXCLUSIVE the next day. The next day is
+ * computed via `Date.UTC` as a neutral calendar (same technique as
+ * addMinutesToWallClockComponents), so month/year/leap-day rollover is
+ * exact. Pure, no GAS globals.
+ */
+function buildTicketAllDayBoundaries(components) {
+  const formatDate = function (date) {
+    return (
+      zeroPadTicketComponent(date.getUTCFullYear(), 4) +
+      '-' +
+      zeroPadTicketComponent(date.getUTCMonth() + 1, 2) +
+      '-' +
+      zeroPadTicketComponent(date.getUTCDate(), 2)
+    );
+  };
+
+  return {
+    start: { date: formatDate(new Date(Date.UTC(components.year, components.month, components.day))) },
+    end: { date: formatDate(new Date(Date.UTC(components.year, components.month, components.day + 1))) },
+  };
+}
+
 // TICKET_UTC_OFFSET_PATTERN (D-05, quick-261029-pmx) — validates an
 // explicit UTC offset suffix ('Z' or '+HH:MM'/'-HH:MM') before it is
 // appended VERBATIM to a Calendar API dateTime string in
@@ -5723,39 +5953,62 @@ const TICKET_UTC_OFFSET_PATTERN = /^(?:Z|[+-]\d{2}:\d{2})$/;
  * malformed value (e.g. `'+1:00'`, an IANA zone name, or a non-string)
  * is silently ignored, producing today's unsuffixed strings — a no-op
  * for every portal that never sets this field.
+ *
+ * ALL-DAY (debug/enigoo-open-validity-no-time): when `parsedTicket.allDay`
+ * is strictly `true` (only parseEnigooTicketText's open-validity branch sets
+ * it), start/end are built by buildTicketAllDayBoundaries instead —
+ * `{ date: 'YYYY-MM-DD' }` for the ticket's own day and, END EXCLUSIVE, the
+ * NEXT day (the Calendar API's all-day convention, the same one
+ * src/05-action-ics-import.js's buildEventResource emits), with no
+ * `timeZone`, no `dateTime` and no `utcOffset`/`end`/duration handling.
+ * Every other parsed ticket never sets the flag, so the timed path below is
+ * untouched for them.
  */
 function buildTicketCalendarEventResource(parsedTicket, timeZone, attachments) {
-  const startComponents = {
-    year: parsedTicket.year,
-    month: parsedTicket.month,
-    day: parsedTicket.day,
-    hour: parsedTicket.hour,
-    minute: parsedTicket.minute,
-  };
-  const endComponents = parsedTicket.end
-    ? {
-        year: parsedTicket.end.year,
-        month: parsedTicket.end.month,
-        day: parsedTicket.end.day,
-        hour: parsedTicket.end.hour,
-        minute: parsedTicket.end.minute,
-      }
-    : addMinutesToWallClockComponents(startComponents, DEFAULT_EVENT_DURATION_MINUTES);
+  let start;
+  let end;
 
-  const utcOffsetSuffix =
-    typeof parsedTicket.utcOffset === 'string' && TICKET_UTC_OFFSET_PATTERN.test(parsedTicket.utcOffset) ? parsedTicket.utcOffset : '';
+  if (parsedTicket.allDay === true) {
+    const allDayBoundaries = buildTicketAllDayBoundaries(parsedTicket);
+    start = allDayBoundaries.start;
+    end = allDayBoundaries.end;
+  } else {
+    const startComponents = {
+      year: parsedTicket.year,
+      month: parsedTicket.month,
+      day: parsedTicket.day,
+      hour: parsedTicket.hour,
+      minute: parsedTicket.minute,
+    };
+    const endComponents = parsedTicket.end
+      ? {
+          year: parsedTicket.end.year,
+          month: parsedTicket.end.month,
+          day: parsedTicket.end.day,
+          hour: parsedTicket.end.hour,
+          minute: parsedTicket.end.minute,
+        }
+      : addMinutesToWallClockComponents(startComponents, DEFAULT_EVENT_DURATION_MINUTES);
+
+    const utcOffsetSuffix =
+      typeof parsedTicket.utcOffset === 'string' && TICKET_UTC_OFFSET_PATTERN.test(parsedTicket.utcOffset) ? parsedTicket.utcOffset : '';
+
+    start = { dateTime: formatWallClockComponentsIso(startComponents) + utcOffsetSuffix, timeZone: timeZone };
+    end = { dateTime: formatWallClockComponentsIso(endComponents) + utcOffsetSuffix, timeZone: timeZone };
+  }
 
   const resource = {
     summary: parsedTicket.eventName,
     location: parsedTicket.location,
-    start: { dateTime: formatWallClockComponentsIso(startComponents) + utcOffsetSuffix, timeZone: timeZone },
-    end: { dateTime: formatWallClockComponentsIso(endComponents) + utcOffsetSuffix, timeZone: timeZone },
+    start: start,
+    end: end,
   };
 
-  // description: OPTIONAL, backward-compatible. Only Ticketmaster CZ's and
-  // Entradio's parsers set `parsedTicket.description` -- enigoo.cz's and
-  // Kino Art's own parsed-ticket objects never carry this field, so this
-  // line is a no-op for them, leaving their events' description untouched.
+  // description: OPTIONAL, backward-compatible. Set only when the parser
+  // supplied one -- enigoo.cz's DATED tickets and Kino Art's parsed-ticket
+  // objects never carry this field, so this line is a no-op for them,
+  // leaving their events' description untouched. (enigoo.cz's OPEN-VALIDITY
+  // tickets, debug/enigoo-open-validity-no-time, do carry one.)
   if (parsedTicket.description) {
     resource.description = parsedTicket.description;
   }
@@ -5805,6 +6058,29 @@ function createTicketCalendarEvent(parsedTicket, calendarId, attachments) {
 }
 
 /**
+ * ticketingInvokePdfTextParser (debug/enigoo-open-validity-no-time) — the
+ * SINGLE place a PDF/OCR-sourced portal's registered text parser is called
+ * (processTicketPdfAttachment step 7), so the PDF/OCR PARSER CONTRACT's
+ * arguments are decided in one pure, testable spot:
+ *   - every sender: `(extractedText, message.getSubject())` — the D-06
+ *     contract, unchanged;
+ *   - a sender in TICKET_PDF_MODE_BODY_HTML_SENDERS (enigoo.cz) ALSO gets a
+ *     third argument, `ticketingMessageRawHtml(message)` — the raw HTML
+ *     body ('' for a message without `getBody`).
+ * A non-listed sender's message body is never read at all, and
+ * `getPlainBody()` is never called for anyone. `senderKey` is the
+ * already-lowercased identifyingEmail. Returns whatever the parser returns
+ * and lets its errors propagate. Pure over its arguments (calls only
+ * methods ON `message`, no GAS global).
+ */
+function ticketingInvokePdfTextParser(parseTicketText, extractedText, message, senderKey) {
+  if (TICKET_PDF_MODE_BODY_HTML_SENDERS.indexOf(senderKey) !== -1) {
+    return parseTicketText(extractedText, message.getSubject(), ticketingMessageRawHtml(message));
+  }
+  return parseTicketText(extractedText, message.getSubject());
+}
+
+/**
  * processTicketPdfAttachment — the Drive/OCR/Calendar pipeline for ONE PDF
  * attachment already known to belong to `portal` (a resolved
  * TICKETING_PORTALS config entry). See this file's class-level JSDoc,
@@ -5839,6 +6115,15 @@ function createTicketCalendarEvent(parsedTicket, calendarId, attachments) {
  * extra call argument a function doesn't declare) and used by Golden
  * Tours' parseGoldenToursTicketText to surface curatedplanet.com's own
  * booking-platform reference in the event description.
+ *
+ * UPDATE (debug/enigoo-open-validity-no-time): the parser is now called
+ * through ticketingInvokePdfTextParser, which ALSO passes the raw HTML body
+ * as a third argument for a sender in TICKET_PDF_MODE_BODY_HTML_SENDERS
+ * (enigoo.cz only). parseEnigooTicketText now declares `(text, subject,
+ * bodyHtml)`, but both extra arguments stay inert on its DATED path; only
+ * its open-validity branch reads them (subject = event name, body ADDRESS
+ * line = location). Golden Tours and Colosseum/NPÚ are still called with
+ * exactly `(text, subject)`.
  */
 function processTicketPdfAttachment(attachment, portal, message) {
   // Resolved ONCE at the top and threaded explicitly through every
@@ -5879,11 +6164,12 @@ function processTicketPdfAttachment(attachment, portal, message) {
     // parse the extracted OCR text via the matched portal's parser, BEFORE
     // deciding the PDF's fate, since the dedup safety net immediately below
     // needs parsedTicket.ticketIdentifier.
-    const parseTicketText = TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL[ticketingExtractEmailAddress(portal.identifyingEmail)];
+    const senderKey = ticketingExtractEmailAddress(portal.identifyingEmail);
+    const parseTicketText = TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL[senderKey];
     if (!parseTicketText) {
       throw new Error('No ticket-text parser registered for ticketing portal: ' + portal.identifyingEmail);
     }
-    const parsedTicket = parseTicketText(extractedText, message.getSubject());
+    const parsedTicket = ticketingInvokePdfTextParser(parseTicketText, extractedText, message, senderKey);
 
     // DEDUP SAFETY NET: if this ticket's parser could extract a stable
     // ticketIdentifier, check whether an event already carries that exact
@@ -6537,6 +6823,11 @@ if (typeof module !== 'undefined' && module.exports) {
     findColosseumNpuTicketPdfAttachments: findColosseumNpuTicketPdfAttachments,
     findTicketPdfModeAttachments: findTicketPdfModeAttachments,
     TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL: TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL,
+    // debug/enigoo-open-validity-no-time: the PDF/OCR PARSER CONTRACT's
+    // opt-in third (raw HTML body) argument -- the sender list and the pure
+    // seam processTicketPdfAttachment calls every parser through.
+    TICKET_PDF_MODE_BODY_HTML_SENDERS: TICKET_PDF_MODE_BODY_HTML_SENDERS,
+    ticketingInvokePdfTextParser: ticketingInvokePdfTextParser,
   };
 }
 

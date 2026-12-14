@@ -237,7 +237,7 @@ only the extraction differs.
 
 | Portal | Mode | Where the event data comes from |
 | --- | --- | --- |
-| enigoo.cz | PDF/OCR | the attached PDF ticket |
+| enigoo.cz | PDF/OCR | the attached PDF ticket (plus the email body, for the open-validity-pass case below) |
 | Golden Tours (via curatedplanet.com) | PDF/OCR | the attached PDF voucher |
 | Kino Art (kinoart.cz) | body | the plain-text email body |
 | Ticketmaster CZ (ticketmaster.cz) | body | the plain-text email body |
@@ -308,6 +308,20 @@ for this sender. Other institutions on the shared colosseum.eu
 ticketing platform send from their own addresses and are not covered
 yet — they would each need their own entry, added once a real sample
 from that institution is available.
+
+**enigoo.cz** also sends a second kind of ticket: an open-validity
+pass (e.g. "STORY OF LIGHTS" at hrad Špilberk) that can be used on any
+of several days within a validity window, rather than a single
+scheduled performance. Its PDF has no specific visit date or time at
+all — only a purchase date and a "Valid until" expiry date — so for
+this case only, enigoo.cz's parser also receives the confirmation
+email's HTML body (every other PDF/OCR portal still gets just the
+OCR'd PDF text). It creates ONE all-day event on the pass's last valid
+day, as an expiry reminder — titled from the email subject (since the
+event name on this kind of ticket is a banner image, not OCR'able
+text) and located via the "ADDRESS" line in the email body. Ordinary
+enigoo.cz tickets with a real scheduled date and time are unaffected
+and keep working exactly as before.
 
 ### Body mode
 

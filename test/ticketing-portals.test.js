@@ -90,6 +90,10 @@ const {
   findColosseumNpuTicketPdfAttachments,
   findTicketPdfModeAttachments,
   TICKET_PDF_MODE_ATTACHMENT_FINDERS_BY_IDENTIFYING_EMAIL,
+  // debug/enigoo-open-validity-no-time: the PDF/OCR PARSER CONTRACT's opt-in
+  // third (raw HTML body) argument.
+  TICKET_PDF_MODE_BODY_HTML_SENDERS,
+  ticketingInvokePdfTextParser,
 } = require('../src/07-action-ticketing-portals.js');
 
 // Separately required so tests derive the real event objects from the real
@@ -8796,4 +8800,833 @@ test('quick-261210-w1v: the config file documents the ELEVENTH portal (Colosseum
   assert.ok(COLOSSEUM_NPU_CFG_FILE_SOURCE.indexOf('The shipped default seeds ELEVEN entries') !== -1);
   assert.ok(COLOSSEUM_NPU_CFG_FILE_SOURCE.indexOf('COLOSSEUM / NPÚ (vstupenky.npu@colosseum.eu, quick-261210-w1v): PDF/OCR-') !== -1);
   assert.ok(COLOSSEUM_NPU_CFG_FILE_SOURCE.indexOf('to ship it off. NO content detector is registered for this sender,') !== -1);
+});
+
+// =============================================================================
+// debug/enigoo-open-validity-no-time: an OPEN-VALIDITY enigoo.cz ticket (no
+// visit date/time anywhere) becomes ONE all-day expiry-reminder event
+// =============================================================================
+//
+// THE INCIDENT: a real enigoo.cz email (subject "STORY OF LIGHTS Hrad
+// Špilberk", organizer DECOLED s.r.o.) failed with "Unrecognized enigoo.cz
+// ticket text: no date/time pattern found". parseEnigooTicketText modeled
+// only ONE enigoo.cz ticket shape, a scheduled performance anchored on a
+// mandatory `DD.MM.YYYY HH:MM`. This ticket is an OPEN-VALIDITY pass: its
+// text layer carries only "Purchased: DD.MM.YYYY" and "Valid until: D. M.
+// YYYY" (no time, spaced dots), English-only labels ("Price:", "ID:"), and
+// its event name and venue exist ONLY as raster images Drive OCR never
+// extracts. No visit date exists anywhere in the message (PDF or body).
+//
+// OWNER DECISION (2026-12-14): Q1=B -- ONE all-day event on the LAST valid
+// day only (the "Valid until" date, end exclusive = the next day), as an
+// expiry reminder; never a range event, never repeating Fri-Sun events.
+// Q2=T2 -- title = the message subject; location = the line after
+// "ADDRESS" in this organizer's (DECOLED's) own HTML body, '' when absent
+// (never a throw). That makes the HTML body an opt-in THIRD argument of the
+// PDF/OCR PARSER CONTRACT, passed ONLY for senders listed in
+// TICKET_PDF_MODE_BODY_HTML_SENDERS (enigoo.cz) via
+// ticketingInvokePdfTextParser -- every other PDF/OCR-sourced portal's
+// parser is still called with exactly (text, subject).
+//
+// The dated enigoo.cz path stays FIRST and unchanged: the open-validity
+// branch is entered only when NO `DD.MM.YYYY HH:MM` exists AND a "Valid
+// until:" date does. Text with neither still throws the EXISTING error.
+//
+// FIXTURE PROVENANCE:
+//   - ENIGOO_OPEN_VALIDITY_TICKET_LINES is the REAL ticket PDF's own text
+//     layer, extracted mechanically (PyMuPDF get_text, cross-checked against
+//     pdftotext -raw), its 4 pages one after another. "Fri–Sun" and "3–14"
+//     carry the REAL U+2013 EN DASH, and pages 3-4's ticket-type label really
+//     wraps onto two lines. The owner's real Drive-OCR failure text carried
+//     the same content. ..._MERGED_LINES is pdftotext's DEFAULT-mode reading
+//     order of the same PDF ("Purchased" and "Valid until" on ONE line, the
+//     wrapped label unwrapped) -- a plausible OCR line merge.
+//   - DECOLED_ENIGOO_FIXTURE_HTML is the COMPLETE real text/html MIME part,
+//     quoted-printable-decoded and emitted into this template literal BY A
+//     SCRIPT, never hand-transcribed. The body carries no buyer name and no
+//     ticket ID. The ONLY substitution: its 7 distinct SparkPost
+//     click-tracking tokens and 2 open-tracking pixel tokens (per-recipient
+//     identifiers) become REDACTED-CLICK-TRACKING-TOKEN-1..7 and
+//     REDACTED-OPEN-TRACKING-TOKEN-1..2.
+//
+// GATE-ONLY REAL VALUES -- NEVER TYPE THESE LITERALLY INTO src/ OR test/. The
+// four real printed ticket IDs (possibly entry credentials for a ticket valid
+// until 10. 1. 2027) are recorded ONLY in the gitignored
+// .planning/debug/enigoo-open-validity-no-time.md. Below, only the
+// FICTIONAL, shape-identical substitutes 70001-70004 are typed;
+// push-public.bat copies test/*.test.js verbatim into the public repo.
+
+const ENIGOO_OPEN_VALIDITY_TICKET_LINES = [
+  'Basic Fri–Sun',
+  'Price: 330 CZK incl. 12% VAT',
+  '+ manipulation fee 20 CZK (incl. 12 % VAT)',
+  'Purchased: 14.12.2026',
+  'Valid until: 10. 1. 2027',
+  'ID: 70001',
+  'Basic Fri–Sun',
+  'Price: 330 CZK incl. 12% VAT',
+  '+ manipulation fee 20 CZK (incl. 12 % VAT)',
+  'Purchased: 14.12.2026',
+  'Valid until: 10. 1. 2027',
+  'ID: 70002',
+  'Children aged 3–14, senior citizens,',
+  'students, disabled visitors, Fri–Sun',
+  'Price: 230 CZK incl. 12% VAT',
+  '+ manipulation fee 20 CZK (incl. 12 % VAT)',
+  'Purchased: 14.12.2026',
+  'Valid until: 10. 1. 2027',
+  'ID: 70003',
+  'Children aged 3–14, senior citizens,',
+  'students, disabled visitors, Fri–Sun',
+  'Price: 230 CZK incl. 12% VAT',
+  '+ manipulation fee 20 CZK (incl. 12 % VAT)',
+  'Purchased: 14.12.2026',
+  'Valid until: 10. 1. 2027',
+  'ID: 70004',
+];
+
+const ENIGOO_OPEN_VALIDITY_TICKET_TEXT = ENIGOO_OPEN_VALIDITY_TICKET_LINES.join('\n');
+
+const ENIGOO_OPEN_VALIDITY_TICKET_TEXT_MERGED_LINES = ENIGOO_OPEN_VALIDITY_TICKET_TEXT.split('Purchased: 14.12.2026\nValid until:')
+  .join('Purchased: 14.12.2026 Valid until:')
+  .split('senior citizens,\nstudents')
+  .join('senior citizens, students');
+
+const ENIGOO_OPEN_VALIDITY_SUBJECT = 'STORY OF LIGHTS Hrad Špilberk';
+
+const DECOLED_ENIGOO_FIXTURE_HTML = `<!DOCTYPE html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="x-apple-disable-message-reformatting">
+    <meta name="color-scheme" content="dark">
+    <meta name="supported-color-schemes" content="dark">
+    <title>Story of Lights tickets</title>
+    <!--[if mso]>
+<xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch><o:AllowPNG/></o:OfficeDocumentSettings></xml>
+<![endif]-->
+    <style type="text/css">
+      html,
+      body {
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 100% !important;
+        background: #0a0908 !important
+      }
+
+      body,
+      table,
+      td,
+      a {
+        -webkit-text-size-adjust: 100%;
+        -ms-text-size-adjust: 100%
+      }
+
+      table,
+      td {
+        mso-table-lspace: 0pt;
+        mso-table-rspace: 0pt;
+        border-collapse: collapse
+      }
+
+      img {
+        border: 0;
+        outline: none;
+        text-decoration: none;
+        display: block;
+        -ms-interpolation-mode: bicubic
+      }
+
+      a {
+        color: #c4a148;
+        text-decoration: underline
+      }
+
+      @media (prefers-color-scheme:dark) {
+        .dk {
+          background: #0a0908 !important
+        }
+
+        .dk-surf {
+          background: #131110 !important
+        }
+
+        .dk-w {
+          color: #ffffff !important
+        }
+
+        .dk-g {
+          color: #c4a148 !important
+        }
+
+        .dk-dim {
+          color: #a8a29a !important
+        }
+      }
+
+      @media (min-width:601px) {
+        .w {
+          width: 600px !important
+        }
+
+        .px {
+          padding-left: 40px !important;
+          padding-right: 40px !important
+        }
+
+        .h1 {
+          font-size: 30px !important;
+          line-height: 36px !important
+        }
+      }
+    </style>
+  </head>
+
+  <body style="margin:0;padding:0;background:#0a0908;font-family:Arial,Helvetica,sans-serif">
+<div style="color:transparent;visibility:hidden;opacity:0;font-size:0px;border:0;max-height:1px;width:1px;margin:0px;padding:0px;border-width:0px!important;display:none!important;line-height:0px!important;"><img border="0" width="1" height="1" src="https://go.eu.sparkpostmail1.com/q/REDACTED-OPEN-TRACKING-TOKEN-1" alt=""/></div>
+
+    <div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all">Story of Lights tickets — Hrad Špilberk.</div>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="dk" style="background:#0a0908">
+      <tr>
+        <td align="center" style="padding:0">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="w" style="width:100%;max-width:600px;background:#0a0908">
+
+            <tr>
+              <td align="center" class="px" style="padding:16px 20px 0;background:#0a0908">
+                <img src="https://storyoflights.cz/assets/mail/logo-sol.png" width="96" alt="DECOLED Story of Lights" style="width:96px;max-width:96px;height:auto;margin:0 auto">
+              </td>
+            </tr>
+            <tr>
+              <td align="center" class="px dk-g" style="padding:12px 20px 0;font-family:Arial,Helvetica,sans-serif;font-size:21px;line-height:26px;font-weight:bold;letter-spacing:0.16em;color:#c4a148">Hrad Špilberk</td>
+            </tr>
+            <tr>
+              <td align="center" style="padding:13px 20px 0">
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="64">
+                  <tr>
+                    <td style="height:2px;background:#c4a148;font-size:0;line-height:0">&nbsp;</td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td class="px h1 dk-w" style="padding:18px 20px 0;font-family:Arial,Helvetica,sans-serif;font-size:25px;line-height:30px;font-weight:bold;color:#ffffff">Thank you.<br>Your tickets are ready.</td>
+            </tr>
+            <tr>
+              <td class="px dk-dim" style="padding:10px 20px 18px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:23px;color:#a8a29a">Nothing to print — just show the tickets on your phone at the entrance. They are attached as PDF.</td>
+            </tr>
+
+            <tr>
+              <td class="px" style="padding:0 20px 18px">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="dk-surf" style="background:#1a1613;border:2px solid #c4a148">
+                  <tr>
+                    <td class="dk-g" style="padding:14px 18px 0;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:16px;font-weight:bold;letter-spacing:0.1em;color:#c4a148">TICKET VALIDITY UNTIL</td>
+                  </tr>
+                  <tr>
+                    <td class="dk-g" style="padding:6px 18px 0;font-family:Arial,Helvetica,sans-serif;font-size:26px;line-height:32px;font-weight:bold;color:#c4a148">10. 01. 2027</td>
+                  </tr>
+                  <tr>
+                    <td class="dk-dim" style="padding:4px 18px 16px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:21px;color:#a8a29a">Valid anytime during the park season listed on the <a href="https://go.eu.sparkpostmail1.com/f/a/REDACTED-CLICK-TRACKING-TOKEN-1" style="color:#c4a148;text-decoration:underline">website</a></td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <tr>
+              <td class="px" style="padding:0 20px 16px">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="dk-surf" style="background:#131110;border:1px solid #2b2519">
+                  <tr>
+                    <td style="height:3px;background:#c4a148;font-size:0;line-height:0">&nbsp;</td>
+                  </tr>
+                  <tr>
+                    <td class="dk-g" style="padding:16px 18px 0;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:16px;font-weight:bold;letter-spacing:0.1em;color:#c4a148">TICKET</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:8px 18px 0">
+                      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                        <tr>
+                          <td class="dk-w" style="padding:8px 8px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:20px;line-height:26px;font-weight:bold;color:#ffffff">Základní Pá-Ne</td>
+                          <td align="right" class="dk-g" style="padding:8px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:19px;line-height:22px;font-weight:bold;color:#c4a148;white-space:nowrap">330&nbsp;CZK</td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding:8px 18px 0">
+                      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                        <tr>
+                          <td class="dk-w" style="padding:8px 8px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:20px;line-height:26px;font-weight:bold;color:#ffffff">Základní Pá-Ne</td>
+                          <td align="right" class="dk-g" style="padding:8px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:19px;line-height:22px;font-weight:bold;color:#c4a148;white-space:nowrap">330&nbsp;CZK</td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding:8px 18px 0">
+                      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                        <tr>
+                          <td class="dk-w" style="padding:8px 8px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:20px;line-height:26px;font-weight:bold;color:#ffffff">Snížené Pá-Ne</td>
+                          <td align="right" class="dk-g" style="padding:8px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:19px;line-height:22px;font-weight:bold;color:#c4a148;white-space:nowrap">230&nbsp;CZK</td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding:8px 18px 0">
+                      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                        <tr>
+                          <td class="dk-w" style="padding:8px 8px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:20px;line-height:26px;font-weight:bold;color:#ffffff">Snížené Pá-Ne</td>
+                          <td align="right" class="dk-g" style="padding:8px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:19px;line-height:22px;font-weight:bold;color:#c4a148;white-space:nowrap">230&nbsp;CZK</td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding:16px 18px 0">
+                      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                        <tr>
+                          <td colspan="2" style="height:1px;background:#2b2519;font-size:0;line-height:0">&nbsp;</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-dim" style="padding:12px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:21px;color:#a8a29a">Attached</td>
+                          <td align="right" class="dk-w" style="padding:12px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:21px;color:#ffffff">PDF ticket</td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="padding:0 18px 20px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:19px;color:#8d877f">Price includes VAT</td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <tr>
+              <td class="px" style="padding:0 20px">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td style="height:1px;background:#2b2519;font-size:0;line-height:0">&nbsp;</td>
+                  </tr>
+                  <tr>
+                    <td class="dk-w" style="padding:26px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:20px;line-height:26px;font-weight:bold;color:#ffffff">When to arrive</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:14px 0 8px">
+                      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                        <tr>
+                          <td class="dk-g" style="padding:0 0 4px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:16px;font-weight:bold;letter-spacing:0.08em;color:#c4a148">OPENING HOURS</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-w" style="padding:0 0 18px;font-family:Arial,Helvetica,sans-serif;font-size:17px;line-height:24px;color:#ffffff"><span style="white-space:nowrap">17:30–22:00</span></td>
+                        </tr>
+                        <tr>
+                          <td class="dk-g" style="padding:0 0 4px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:16px;font-weight:bold;letter-spacing:0.08em;color:#c4a148">LAST ENTRY</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-w" style="padding:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:17px;line-height:24px;color:#ffffff"><span style="white-space:nowrap">21:30</span></td>
+                        </tr>
+                        <tr>
+                          <td class="dk-dim" style="padding:0 0 18px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:22px;color:#a8a29a">After the last entry the gate closes; the trail stays open until closing time.</td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <tr>
+              <td class="px" style="padding:0 20px">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td style="height:1px;background:#2b2519;font-size:0;line-height:0">&nbsp;</td>
+                  </tr>
+                  <tr>
+                    <td class="dk-w" style="padding:26px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:20px;line-height:26px;font-weight:bold;color:#ffffff">Where to arrive</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:14px 0 8px">
+                      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                        <tr>
+                          <td class="dk-g" style="padding:0 0 4px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:16px;font-weight:bold;letter-spacing:0.08em;color:#c4a148">VENUE</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-w" style="padding:0 0 18px;font-family:Arial,Helvetica,sans-serif;font-size:17px;line-height:24px;color:#ffffff">Hrad Špilberk</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-g" style="padding:0 0 4px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:16px;font-weight:bold;letter-spacing:0.08em;color:#c4a148">ADDRESS</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-w" style="padding:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:17px;line-height:24px;color:#ffffff">Hrad Špilberk, Špilberk 210/1, 662&nbsp;24 Brno</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-g" style="padding:0 0 4px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:16px;font-weight:bold;letter-spacing:0.08em;color:#c4a148">HOW TO GET THERE</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-w" style="padding:0 0 18px;font-family:Arial,Helvetica,sans-serif;font-size:17px;line-height:24px;color:#ffffff">From Česká take trolleybus 35 or 39, or bus x4, to Tvrdého; from the main station tram 5 or 12 to Šilingrovo náměstí.</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-g" style="padding:0 0 4px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:16px;font-weight:bold;letter-spacing:0.08em;color:#c4a148">PARKING</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-w" style="padding:0 0 18px;font-family:Arial,Helvetica,sans-serif;font-size:17px;line-height:24px;color:#ffffff">DOMINI PARK (Husova 712/14a), also Besední, Husova or Velký Špalíček covered parking — 7–10 minutes on foot up to the castle.</td>
+                        </tr>
+                        <tr>
+                          <td style="padding:4px 0 18px">
+                            <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                              <tr>
+                                <td style="border:1px solid #c4a148;padding:11px 16px"><a href="https://go.eu.sparkpostmail1.com/f/a/REDACTED-CLICK-TRACKING-TOKEN-2" style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:20px;font-weight:bold;letter-spacing:0.04em;color:#c4a148;text-decoration:none">Google Maps &rsaquo;</a></td>
+                                <td style="width:10px;font-size:0">&nbsp;</td>
+                                <td style="border:1px solid #c4a148;padding:11px 16px"><a href="https://go.eu.sparkpostmail1.com/f/a/REDACTED-CLICK-TRACKING-TOKEN-3" style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:20px;font-weight:bold;letter-spacing:0.04em;color:#c4a148;text-decoration:none">Mapy.cz &rsaquo;</a></td>
+                              </tr>
+                            </table>
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <tr>
+              <td class="px" style="padding:0 20px">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td style="height:1px;background:#2b2519;font-size:0;line-height:0">&nbsp;</td>
+                  </tr>
+                  <tr>
+                    <td class="dk-w" style="padding:26px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:20px;line-height:26px;font-weight:bold;color:#ffffff">Before you set off</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:14px 0 8px">
+                      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                        <tr>
+                          <td class="dk-dim" style="padding:0 0 14px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:24px;color:#a8a29a">Reduced admission applies to children aged 3&ndash;14, visitors 65+, students and holders of ZTP and ZTP/P cards. Please bring your ID. Children under&nbsp;2 and prams free.</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-dim" style="padding:0 0 14px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:24px;color:#a8a29a">Špilberk is a medieval castle: stairs, not wheelchair- or pram-friendly. Dogs on a leash with a muzzle. National-monument rules apply; follow staff.</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-dim" style="padding:0 0 18px;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:24px;color:#a8a29a">Check closing days (including public holidays) on the <a href="https://go.eu.sparkpostmail1.com/f/a/REDACTED-CLICK-TRACKING-TOKEN-1" style="color:#c4a148;text-decoration:underline">website</a>.</td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <tr>
+              <td class="px" style="padding:0 20px">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td style="height:1px;background:#2b2519;font-size:0;line-height:0">&nbsp;</td>
+                  </tr>
+                  <tr>
+                    <td class="dk-w" style="padding:26px 0 0;font-family:Arial,Helvetica,sans-serif;font-size:20px;line-height:26px;font-weight:bold;color:#ffffff">Contact</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:14px 0 8px">
+                      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                        <tr>
+                          <td class="dk-w" style="padding:0 0 8px;font-family:Arial,Helvetica,sans-serif;font-size:17px;line-height:24px;color:#ffffff"><a href="mailto:info@storyoflights.cz" style="color:#c4a148;text-decoration:underline">info@storyoflights.cz</a></td>
+                        </tr>
+                        <tr>
+                          <td class="dk-g" style="padding:0 0 4px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:16px;font-weight:bold;letter-spacing:0.08em;color:#c4a148">HELPLINE</td>
+                        </tr>
+                        <tr>
+                          <td class="dk-w" style="padding:0 0 18px;font-family:Arial,Helvetica,sans-serif;font-size:17px;line-height:24px;color:#ffffff"><a href="tel:+420461049232" style="color:#c4a148;text-decoration:underline">+420&nbsp;461&nbsp;049&nbsp;232</a></td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+
+            <tr>
+              <td class="px" style="padding:8px 20px 0">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td style="height:1px;background:#2b2519;font-size:0;line-height:0">&nbsp;</td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td align="center" style="padding:24px 20px 0">
+                <img src="https://storyoflights.cz/assets/mail/kompas.png" width="72" alt="" style="width:72px;height:72px;margin:0 auto">
+              </td>
+            </tr>
+            <tr>
+              <td align="center" class="px" style="padding:14px 20px 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:22px;color:#8d877f">
+                <a href="https://go.eu.sparkpostmail1.com/f/a/REDACTED-CLICK-TRACKING-TOKEN-4" style="color:#c4a148;text-decoration:underline">Terms and conditions</a> &nbsp;·&nbsp; <a href="https://go.eu.sparkpostmail1.com/f/a/REDACTED-CLICK-TRACKING-TOKEN-5" style="color:#c4a148;text-decoration:underline">Park rules</a> &nbsp;·&nbsp; <a href="https://go.eu.sparkpostmail1.com/f/a/REDACTED-CLICK-TRACKING-TOKEN-6" style="color:#c4a148;text-decoration:underline">Privacy</a> &nbsp;·&nbsp; <a href="https://go.eu.sparkpostmail1.com/f/a/REDACTED-CLICK-TRACKING-TOKEN-7" style="color:#c4a148;text-decoration:underline">Cookies</a>
+              </td>
+            </tr>
+            <tr>
+              <td align="center" class="px" style="padding:14px 20px 34px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:19px;color:#6d6862">
+                Organiser DECOLED s.r.o., Kladenská 37, 252&nbsp;61 Dobrovíz<br>IČO&nbsp;25683853 &nbsp;·&nbsp; DIČ CZ25683853
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  
+<img border="0" width="1" height="1" alt="" src="https://go.eu.sparkpostmail1.com/q/REDACTED-OPEN-TRACKING-TOKEN-2">
+</body>
+
+</html>`;
+
+const EXPECTED_ENIGOO_OPEN_VALIDITY_PARSED_TICKET = {
+  eventName: 'STORY OF LIGHTS Hrad Špilberk',
+  location: 'Hrad Špilberk, Špilberk 210/1, 662 24 Brno',
+  year: 2027,
+  month: 0,
+  day: 10,
+  allDay: true,
+  ticketIdentifier: '70001',
+  description: [
+    'Open-validity ticket, valid until 10. 1. 2027. This all-day event marks the LAST valid day (an expiry reminder), not a booked visit date.',
+    'Purchased: 14. 12. 2026',
+    'Ticket IDs: 70001, 70002, 70003, 70004',
+  ].join('\n\n'),
+};
+
+const ENIGOO_OPEN_VALIDITY_EXPECTED_ATTACHMENT = {
+  fileId: 'FILE_ID',
+  fileUrl: 'https://drive.example/FILE_ID',
+  title: 'STORY OF LIGHTS Hrad Špilberk - 2027-01-10 - 70001.pdf',
+  mimeType: 'application/pdf',
+};
+
+const EXPECTED_ENIGOO_OPEN_VALIDITY_RESOURCE = {
+  resource: {
+    summary: 'STORY OF LIGHTS Hrad Špilberk',
+    location: 'Hrad Špilberk, Špilberk 210/1, 662 24 Brno',
+    start: { date: '2027-01-10' },
+    end: { date: '2027-01-11' },
+    description: EXPECTED_ENIGOO_OPEN_VALIDITY_PARSED_TICKET.description,
+    extendedProperties: { private: { ticketIdentifier: '70001' } },
+    attachments: [ENIGOO_OPEN_VALIDITY_EXPECTED_ATTACHMENT],
+  },
+  optionalArgs: { supportsAttachments: true },
+};
+
+const ENIGOO_NO_DATE_TIME_ERROR_PREFIX = 'Unrecognized enigoo.cz ticket text: no date/time pattern found. Full extracted text:\n';
+
+// A duck-typed GmailMessage fake that records every method call, so a test
+// can prove which message methods a code path did -- and did NOT -- read.
+function makeEnigooOpenValidityFakeMessage(subject, html, calls) {
+  return {
+    getSubject: function () {
+      calls.push('getSubject');
+      return subject;
+    },
+    getBody: function () {
+      calls.push('getBody');
+      return html;
+    },
+    getPlainBody: function () {
+      calls.push('getPlainBody');
+      return 'the plain body must never be read by PDF/OCR mode';
+    },
+  };
+}
+
+// --- FIXTURE INTEGRITY ---------------------------------------------------------
+
+test('debug/enigoo-open-validity-no-time: the real DECOLED HTML fixture carries no un-redacted SparkPost tracking token, and does carry the real ADDRESS row', () => {
+  assert.equal(/sparkpostmail1\.com\/(?:f\/a|q)\/(?!REDACTED-)/.test(DECOLED_ENIGOO_FIXTURE_HTML), false);
+  assert.ok(DECOLED_ENIGOO_FIXTURE_HTML.indexOf('>ADDRESS</td>') !== -1);
+  assert.ok(DECOLED_ENIGOO_FIXTURE_HTML.indexOf('>Hrad Špilberk, Špilberk 210/1, 662&nbsp;24 Brno</td>') !== -1);
+});
+
+// --- THE REAL TICKET (owner decision Q1=B, Q2=T2) --------------------------------
+
+test('debug/enigoo-open-validity-no-time: the REAL open-validity ticket text + the real subject + the real DECOLED HTML body parse to ONE all-day expiry-reminder ticket on the "Valid until" date, titled by the subject, located by the body\'s ADDRESS line', () => {
+  assert.deepEqual(
+    parseEnigooTicketText(ENIGOO_OPEN_VALIDITY_TICKET_TEXT, ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML),
+    EXPECTED_ENIGOO_OPEN_VALIDITY_PARSED_TICKET
+  );
+});
+
+test('debug/enigoo-open-validity-no-time: CR-joined, CRLF-joined and merged-line (pdftotext default order) variants of the real text all parse identically (separator-agnostic)', () => {
+  const variants = [
+    ENIGOO_OPEN_VALIDITY_TICKET_LINES.join('\r'),
+    ENIGOO_OPEN_VALIDITY_TICKET_LINES.join('\r\n'),
+    ENIGOO_OPEN_VALIDITY_TICKET_TEXT_MERGED_LINES,
+  ];
+  assert.notEqual(ENIGOO_OPEN_VALIDITY_TICKET_TEXT_MERGED_LINES, ENIGOO_OPEN_VALIDITY_TICKET_TEXT);
+
+  variants.forEach(function (variant) {
+    assert.deepEqual(
+      parseEnigooTicketText(variant, ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML),
+      EXPECTED_ENIGOO_OPEN_VALIDITY_PARSED_TICKET
+    );
+  });
+});
+
+// --- THE DATED PATH STAYS FIRST AND UNCHANGED ------------------------------------
+
+test('debug/enigoo-open-validity-no-time: a DATED ticket text carrying a stray "Valid until:" line still takes the dated path -- identical to the pre-existing single-argument result, no allDay key', () => {
+  const datedWithStrayValidUntil = REAL_ENIGOO_LIVE_FAILURE_TEXT_SINGLE + '\n' + ENIGOO_OPEN_VALIDITY_TICKET_TEXT;
+  const parsed = parseEnigooTicketText(datedWithStrayValidUntil, ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML);
+
+  assert.deepEqual(parsed, parseEnigooTicketText(REAL_ENIGOO_LIVE_FAILURE_TEXT_SINGLE));
+  assert.equal(Object.prototype.hasOwnProperty.call(parsed, 'allDay'), false);
+});
+
+test('debug/enigoo-open-validity-no-time: the new second (subject) and third (body) arguments are INERT on the dated path -- every pre-existing dated fixture parses identically with or without them', () => {
+  [REAL_ENIGOO_TICKET_TEXT, REAL_ENIGOO_LIVE_FAILURE_TEXT_SINGLE, REAL_ENIGOO_LIVE_FAILURE_TEXT_DOUBLE].forEach(function (datedText) {
+    assert.deepEqual(
+      parseEnigooTicketText(datedText, ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML),
+      parseEnigooTicketText(datedText)
+    );
+  });
+});
+
+test('debug/enigoo-open-validity-no-time: text with NEITHER a date/time NOR a "Valid until:" date still throws the EXISTING error message, unchanged, with the full raw text -- with or without the new arguments', () => {
+  const purchasedOnly = ENIGOO_OPEN_VALIDITY_TICKET_LINES.filter(function (line) {
+    return line.indexOf('Valid until:') !== 0;
+  }).join('\n');
+  const noAnchorTexts = ['Event\nnot a date\nVenue Cena/price: 100 Kč', 'Event\nnot a date\nVenue Cena/price: 100 Kč\nsome trailing OCR noise', purchasedOnly];
+
+  noAnchorTexts.forEach(function (rawText) {
+    [
+      function () {
+        parseEnigooTicketText(rawText);
+      },
+      function () {
+        parseEnigooTicketText(rawText, ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML);
+      },
+    ].forEach(function (call) {
+      assert.throws(call, (err) => {
+        assert.equal(err.message, ENIGOO_NO_DATE_TIME_ERROR_PREFIX + rawText);
+        return true;
+      });
+    });
+  });
+});
+
+// --- LOCATION: the body's ADDRESS line, '' when absent (never a throw) -----------
+
+test('debug/enigoo-open-validity-no-time: location is \'\' (never a throw) when the body is absent, empty, has no ADDRESS label, or has an ADDRESS label with no value -- every other field unchanged', () => {
+  const noAddressLabel = DECOLED_ENIGOO_FIXTURE_HTML.split('>ADDRESS<').join('>ADRESA<');
+  const emptyAddressValue = DECOLED_ENIGOO_FIXTURE_HTML.split('>Hrad Špilberk, Špilberk 210/1, 662&nbsp;24 Brno<').join('><');
+  assert.notEqual(noAddressLabel, DECOLED_ENIGOO_FIXTURE_HTML);
+  assert.notEqual(emptyAddressValue, DECOLED_ENIGOO_FIXTURE_HTML);
+
+  const expectedWithoutLocation = Object.assign({}, EXPECTED_ENIGOO_OPEN_VALIDITY_PARSED_TICKET, { location: '' });
+
+  assert.deepEqual(parseEnigooTicketText(ENIGOO_OPEN_VALIDITY_TICKET_TEXT, ENIGOO_OPEN_VALIDITY_SUBJECT), expectedWithoutLocation);
+  [undefined, null, '', noAddressLabel, emptyAddressValue].forEach(function (body) {
+    assert.deepEqual(parseEnigooTicketText(ENIGOO_OPEN_VALIDITY_TICKET_TEXT, ENIGOO_OPEN_VALIDITY_SUBJECT, body), expectedWithoutLocation);
+  });
+});
+
+// --- EVENT NAME: the subject, falling back to the first ticket-type label --------
+
+test('debug/enigoo-open-validity-no-time: the event name is the TRIMMED subject', () => {
+  const parsed = parseEnigooTicketText(ENIGOO_OPEN_VALIDITY_TICKET_TEXT, '  ' + ENIGOO_OPEN_VALIDITY_SUBJECT + '  ', DECOLED_ENIGOO_FIXTURE_HTML);
+  assert.equal(parsed.eventName, 'STORY OF LIGHTS Hrad Špilberk');
+});
+
+test('debug/enigoo-open-validity-no-time: a blank or missing subject falls back to the FIRST ticket-type label (text before the first "Price:"), whitespace-collapsed even when it wraps', () => {
+  [undefined, null, '', '   '].forEach(function (subject) {
+    assert.equal(parseEnigooTicketText(ENIGOO_OPEN_VALIDITY_TICKET_TEXT, subject, DECOLED_ENIGOO_FIXTURE_HTML).eventName, 'Basic Fri–Sun');
+  });
+
+  const reducedPagesOnly = ENIGOO_OPEN_VALIDITY_TICKET_LINES.slice(12).join('\n');
+  assert.equal(parseEnigooTicketText(reducedPagesOnly, '', DECOLED_ENIGOO_FIXTURE_HTML).eventName, 'Children aged 3–14, senior citizens, students, disabled visitors, Fri–Sun');
+});
+
+test('debug/enigoo-open-validity-no-time: a blank subject AND no ticket-type label before "Price:" throws a controlled error naming the problem, with the full raw text', () => {
+  const noLabel = ENIGOO_OPEN_VALIDITY_TICKET_LINES.slice(1, 6).join('\n');
+  assert.throws(
+    () => parseEnigooTicketText(noLabel, '', DECOLED_ENIGOO_FIXTURE_HTML),
+    (err) => {
+      assert.ok(/no event name/.test(err.message), 'error message should name the missing event name');
+      assert.ok(err.message.includes(noLabel), 'error message should include the full raw extracted text');
+      return true;
+    }
+  );
+});
+
+// --- THE "VALID UNTIL" DATE ------------------------------------------------------
+
+function enigooOpenValidityTextWithValidUntil(validUntilValue) {
+  return ENIGOO_OPEN_VALIDITY_TICKET_TEXT.split('Valid until: 10. 1. 2027').join('Valid until: ' + validUntilValue);
+}
+
+test('debug/enigoo-open-validity-no-time: the "Valid until" date tolerates the zero-padded, unspaced DD.MM.YYYY shape too', () => {
+  const parsed = parseEnigooTicketText(enigooOpenValidityTextWithValidUntil('10.01.2027'), ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML);
+  assert.deepEqual([parsed.year, parsed.month, parsed.day], [2027, 0, 10]);
+});
+
+test('debug/enigoo-open-validity-no-time: a leap day 29. 2. 2028 is a real date (month zero-indexed)', () => {
+  const parsed = parseEnigooTicketText(enigooOpenValidityTextWithValidUntil('29. 2. 2028'), ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML);
+  assert.deepEqual([parsed.year, parsed.month, parsed.day], [2028, 1, 29]);
+});
+
+test('debug/enigoo-open-validity-no-time: a "Valid until" value that is not a real calendar date throws a controlled error with the full raw text (never a silently rolled-over date)', () => {
+  ['29. 2. 2027', '31. 4. 2027', '0. 1. 2027', '32. 1. 2027', '10. 13. 2027', '10. 0. 2027'].forEach(function (badValue) {
+    const rawText = enigooOpenValidityTextWithValidUntil(badValue);
+    assert.throws(
+      () => parseEnigooTicketText(rawText, ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML),
+      (err) => {
+        assert.ok(/not a real calendar date/.test(err.message), 'error message should name the problem for ' + badValue);
+        assert.ok(err.message.includes(rawText), 'error message should include the full raw extracted text');
+        return true;
+      }
+    );
+  });
+});
+
+// --- OPTIONAL FIELDS: ticketIdentifier and the description's paragraphs ----------
+
+test('debug/enigoo-open-validity-no-time: with no "ID:" line, ticketIdentifier is null (never throws) and the description omits the "Ticket IDs" paragraph -- the body\'s own "Please bring your ID." is never read as an identifier', () => {
+  const noIds = ENIGOO_OPEN_VALIDITY_TICKET_LINES.filter(function (line) {
+    return line.indexOf('ID:') !== 0;
+  }).join('\n');
+  const parsed = parseEnigooTicketText(noIds, ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML);
+
+  assert.ok(DECOLED_ENIGOO_FIXTURE_HTML.indexOf('Please bring your ID.') !== -1);
+  assert.equal(parsed.ticketIdentifier, null);
+  assert.equal(
+    parsed.description,
+    [
+      'Open-validity ticket, valid until 10. 1. 2027. This all-day event marks the LAST valid day (an expiry reminder), not a booked visit date.',
+      'Purchased: 14. 12. 2026',
+    ].join('\n\n')
+  );
+});
+
+test('debug/enigoo-open-validity-no-time: with no "Purchased:" line the description omits that paragraph -- the purchase date is never required', () => {
+  const noPurchased = ENIGOO_OPEN_VALIDITY_TICKET_LINES.filter(function (line) {
+    return line.indexOf('Purchased:') !== 0;
+  }).join('\n');
+  const parsed = parseEnigooTicketText(noPurchased, ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML);
+
+  assert.equal(parsed.ticketIdentifier, '70001');
+  assert.equal(
+    parsed.description,
+    [
+      'Open-validity ticket, valid until 10. 1. 2027. This all-day event marks the LAST valid day (an expiry reminder), not a booked visit date.',
+      'Ticket IDs: 70001, 70002, 70003, 70004',
+    ].join('\n\n')
+  );
+});
+
+// --- THE ALL-DAY CALENDAR RESOURCE (opt-in, end EXCLUSIVE) ------------------------
+
+test('debug/enigoo-open-validity-no-time: buildTicketAttachmentFilename names the renamed ticket PDF after the subject and the Valid-until date', () => {
+  const parsed = EXPECTED_ENIGOO_OPEN_VALIDITY_PARSED_TICKET;
+  assert.equal(buildTicketAttachmentFilename(parsed.eventName, parsed, parsed.ticketIdentifier), ENIGOO_OPEN_VALIDITY_EXPECTED_ATTACHMENT.title);
+});
+
+test('debug/enigoo-open-validity-no-time: buildTicketCalendarEventResource turns the all-day parsed ticket into an all-day { date } event on 2027-01-10, end EXCLUSIVE 2027-01-11, no timeZone/dateTime, tagged and attached as usual', () => {
+  const built = buildTicketCalendarEventResource(EXPECTED_ENIGOO_OPEN_VALIDITY_PARSED_TICKET, 'Europe/Prague', [ENIGOO_OPEN_VALIDITY_EXPECTED_ATTACHMENT]);
+  assert.deepEqual(built, EXPECTED_ENIGOO_OPEN_VALIDITY_RESOURCE);
+});
+
+test('debug/enigoo-open-validity-no-time: the all-day end date is the NEXT day across month, year and leap-day boundaries (boundary neighbours of the end-exclusive rule)', () => {
+  const cases = [
+    [{ year: 2027, month: 0, day: 1 }, '2027-01-01', '2027-01-02'],
+    [{ year: 2027, month: 0, day: 31 }, '2027-01-31', '2027-02-01'],
+    [{ year: 2027, month: 1, day: 28 }, '2027-02-28', '2027-03-01'],
+    [{ year: 2028, month: 1, day: 28 }, '2028-02-28', '2028-02-29'],
+    [{ year: 2028, month: 1, day: 29 }, '2028-02-29', '2028-03-01'],
+    [{ year: 2027, month: 3, day: 30 }, '2027-04-30', '2027-05-01'],
+    [{ year: 2026, month: 11, day: 31 }, '2026-12-31', '2027-01-01'],
+  ];
+
+  cases.forEach(function (entry) {
+    const parsedTicket = Object.assign({ eventName: 'E', location: '', allDay: true, ticketIdentifier: null }, entry[0]);
+    const built = buildTicketCalendarEventResource(parsedTicket, 'Europe/Prague', []);
+    assert.deepEqual(built.resource.start, { date: entry[1] });
+    assert.deepEqual(built.resource.end, { date: entry[2] });
+  });
+});
+
+test('debug/enigoo-open-validity-no-time: all-day support is OPT-IN -- a timed parsed ticket with allDay false or absent builds the identical pre-existing timed resource', () => {
+  const withoutFlag = buildTicketCalendarEventResource(ENIGOO_SHAPED_PARSED_TICKET, 'Europe/Prague', []);
+  const withFalseFlag = buildTicketCalendarEventResource(Object.assign({}, ENIGOO_SHAPED_PARSED_TICKET, { allDay: false }), 'Europe/Prague', []);
+
+  assert.deepEqual(withFalseFlag, withoutFlag);
+  assert.deepEqual(withoutFlag.resource.start, { dateTime: '2026-08-15T19:00:00', timeZone: 'Europe/Prague' });
+  assert.deepEqual(withoutFlag.resource.end, { dateTime: '2026-08-15T21:00:00', timeZone: 'Europe/Prague' });
+});
+
+// --- THE PDF/OCR PARSER CONTRACT'S OPT-IN THIRD (BODY) ARGUMENT ------------------
+
+test('debug/enigoo-open-validity-no-time: TICKET_PDF_MODE_BODY_HTML_SENDERS is exactly ["no-reply@enigoo.cz"], every entry is a registered PDF/OCR parser, and none is body-sourced', () => {
+  assert.deepEqual(TICKET_PDF_MODE_BODY_HTML_SENDERS, ['no-reply@enigoo.cz']);
+  TICKET_PDF_MODE_BODY_HTML_SENDERS.forEach(function (senderKey) {
+    assert.equal(typeof TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL[senderKey], 'function');
+    assert.equal(Object.prototype.hasOwnProperty.call(TICKET_BODY_PARSERS_BY_IDENTIFYING_EMAIL, senderKey), false);
+  });
+});
+
+test('debug/enigoo-open-validity-no-time: ticketingInvokePdfTextParser calls an opted-in (enigoo.cz) parser with exactly (text, subject, raw HTML body) and never reads the plain body', () => {
+  const calls = [];
+  const message = makeEnigooOpenValidityFakeMessage(ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML, calls);
+  let receivedArgs = null;
+  const spyParser = function () {
+    receivedArgs = Array.prototype.slice.call(arguments);
+    return { spy: true };
+  };
+
+  const result = ticketingInvokePdfTextParser(spyParser, 'OCR TEXT', message, 'no-reply@enigoo.cz');
+
+  assert.deepEqual(result, { spy: true });
+  assert.deepEqual(receivedArgs, ['OCR TEXT', ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML]);
+  assert.equal(calls.indexOf('getPlainBody'), -1);
+});
+
+test('debug/enigoo-open-validity-no-time: ticketingInvokePdfTextParser calls every NON-opted-in PDF/OCR parser with exactly (text, subject) and never reads the body at all -- inert for Golden Tours and Colosseum/NPÚ', () => {
+  ['assistant@curatedplanet.com', 'vstupenky.npu@colosseum.eu'].forEach(function (senderKey) {
+    const calls = [];
+    const message = makeEnigooOpenValidityFakeMessage('a subject', '<p>an HTML body</p>', calls);
+    let receivedArgs = null;
+    const spyParser = function () {
+      receivedArgs = Array.prototype.slice.call(arguments);
+      return { spy: senderKey };
+    };
+
+    assert.deepEqual(ticketingInvokePdfTextParser(spyParser, 'OCR TEXT', message, senderKey), { spy: senderKey });
+    assert.deepEqual(receivedArgs, ['OCR TEXT', 'a subject']);
+    assert.deepEqual(calls, ['getSubject']);
+  });
+});
+
+test('debug/enigoo-open-validity-no-time: END TO END through the seam -- ticketingInvokePdfTextParser(parseEnigooTicketText, <real OCR text>, <message with the real subject and real HTML body>, enigoo.cz) gives the expected all-day ticket', () => {
+  const calls = [];
+  const message = makeEnigooOpenValidityFakeMessage(ENIGOO_OPEN_VALIDITY_SUBJECT, DECOLED_ENIGOO_FIXTURE_HTML, calls);
+  assert.deepEqual(
+    ticketingInvokePdfTextParser(TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL['no-reply@enigoo.cz'], ENIGOO_OPEN_VALIDITY_TICKET_TEXT, message, 'no-reply@enigoo.cz'),
+    EXPECTED_ENIGOO_OPEN_VALIDITY_PARSED_TICKET
+  );
+});
+
+test('debug/enigoo-open-validity-no-time: a duck-typed message with NO getBody method still parses (location \'\') -- never throws for a missing body', () => {
+  const message = { getSubject: function () { return ENIGOO_OPEN_VALIDITY_SUBJECT; } };
+  assert.deepEqual(
+    ticketingInvokePdfTextParser(parseEnigooTicketText, ENIGOO_OPEN_VALIDITY_TICKET_TEXT, message, 'no-reply@enigoo.cz'),
+    Object.assign({}, EXPECTED_ENIGOO_OPEN_VALIDITY_PARSED_TICKET, { location: '' })
+  );
+});
+
+test('debug/enigoo-open-validity-no-time: processTicketPdfAttachment (GAS-only, not unit-testable) parses through the ticketingInvokePdfTextParser seam, never by calling the parser directly', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', '07-action-ticketing-portals.js'), 'utf8');
+  const start = source.indexOf('function processTicketPdfAttachment(');
+  const end = source.indexOf('function processTicketFromMessageBody(');
+  assert.ok(start !== -1 && end > start);
+  const body = source.slice(start, end);
+
+  assert.ok(body.indexOf('ticketingInvokePdfTextParser(parseTicketText, extractedText, message, senderKey)') !== -1);
+  assert.equal(body.indexOf('parseTicketText(extractedText'), -1);
 });
