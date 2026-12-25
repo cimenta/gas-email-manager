@@ -36,7 +36,11 @@
  * quick-261210-w1v, a THIRD PDF/OCR-sourced portal (Colosseum/NPÚ) exists
  * — the first where the confirmation carries several PDFs and only one is
  * the real ticket, selected before upload/OCR by a new per-sender PDF-mode
- * attachment-finder registry.
+ * attachment-finder registry. Since quick-261225-jck, a FOURTH extraction
+ * TECHNIQUE exists within the body-sourced mode (Cinema City) — a real HTML
+ * header/value TABLE, read via a new generic leaf-table reader
+ * (ticketingReadLeafTables) and paired by column index, the second portal
+ * (after GoOut) to read its RAW HTML rather than a text rendering.
  */
 const TICKETING_PORTALS_ACTION_CONFIG = {
   // Cross-cutting per-action enable/disable toggle, same convention as
@@ -67,7 +71,7 @@ const TICKETING_PORTALS_ACTION_CONFIG = {
   // whether it then survives in the permanent folder + becomes a real
   // Calendar attachment, or is deleted).
   //
-  // The shipped default seeds ELEVEN entries: enigoo.cz (the original portal
+  // The shipped default seeds TWELVE entries: enigoo.cz (the original portal
   // this feature was built from, PDF/OCR-sourced — see the sibling action
   // file's parseEnigooTicketText), Kino Art (kinoart.cz, a Czech cinema,
   // added quick-260731-kar, BODY-SOURCED — see the sibling action file's
@@ -95,19 +99,25 @@ const TICKETING_PORTALS_ACTION_CONFIG = {
   // parseGoldenToursTicketText), and Colosseum/NPÚ
   // (vstupenky.npu@colosseum.eu, added quick-261210-w1v, PDF/OCR-sourced,
   // the THIRD portal to use this mode — see the sibling action file's
-  // parseColosseumNpuTicketText). The first five entries, the seventh AND
-  // THE NINTH ship with calendarId left null and insertPdfIntoEvent left
-  // false — the owner fills in the real calendar ID and decides the
-  // attachment toggle live, per entry, via rebuildScriptProperties() +
-  // Script Properties, matching the now-established settings workflow
-  // (never committed to git — same placeholder-calendar-ID convention as
-  // CONFIG.calendarId itself). The SIXTH, EIGHTH, TENTH AND ELEVENTH
-  // entries (Ticketportal.cz, WebTicket.cz, Golden Tours and Colosseum/
-  // NPÚ) ship with insertPdfIntoEvent TRUE — an owner decision, not a
-  // placeholder: all four portals' ticket PDFs also supply the dedup
-  // ticketIdentifier (see TICKETPORTAL.CZ, WEBTICKET.CZ, GOLDEN TOURS and
-  // COLOSSEUM / NPÚ below), so there is no reason to ship any of them off.
-  // The NINTH entry (GoOut) stays false.
+  // parseColosseumNpuTicketText), and Cinema City
+  // (noreply@cinemacity.cz, added quick-261225-jck, BODY-SOURCED from a
+  // real HTML header/value table in its raw HTML — see the sibling
+  // action file's parseCinemaCityTicketHtml). The first five entries, the
+  // seventh, THE NINTH AND THE TWELFTH ship with calendarId left null and
+  // insertPdfIntoEvent left false — the owner fills in the real calendar
+  // ID and decides the attachment toggle live, per entry, via
+  // rebuildScriptProperties() + Script Properties, matching the
+  // now-established settings workflow (never committed to git — same
+  // placeholder-calendar-ID convention as CONFIG.calendarId itself). The
+  // SIXTH, EIGHTH, TENTH AND ELEVENTH entries (Ticketportal.cz,
+  // WebTicket.cz, Golden Tours and Colosseum/NPÚ) ship with
+  // insertPdfIntoEvent TRUE — an owner decision, not a placeholder: all
+  // four portals' ticket PDFs also supply the dedup ticketIdentifier (see
+  // TICKETPORTAL.CZ, WEBTICKET.CZ, GOLDEN TOURS and COLOSSEUM / NPÚ
+  // below), so there is no reason to ship any of them off. The NINTH
+  // entry (GoOut) stays false. The TWELFTH entry (Cinema City) also stays
+  // false: dedup comes from the body's own order number, not the PDF, so
+  // the reason to ship a PDF on does not apply (see CINEMA CITY below).
   //
   // FEVER (hello@feverup.com): the sender also sends ordinary marketing
   // mail, which is why a content detector (feverTextHasPurchaseDetails) is
@@ -323,6 +333,47 @@ const TICKETING_PORTALS_ACTION_CONFIG = {
   // OCR'd text against this parser's anchors before trusting the fixture
   // tests as proof the real pipeline works.
   //
+  // CINEMA CITY (noreply@cinemacity.cz, quick-261225-jck): BODY-SOURCED,
+  // the TWELFTH portal, the SECOND (after GoOut) to be read from the RAW
+  // HTML rather than a text rendering — but for a DIFFERENT reason: its
+  // event data lives in a real HTML TABLE pairing a header row of column
+  // labels (Czech, with an English fallback) with one or more value rows
+  // in the SAME column order, and every plain-text rendering drops empty
+  // cells and shifts every later value by one column with no error at
+  // all (a blank seat cell on unnumbered seating would do exactly that).
+  // A new generic leaf-table reader (ticketingReadLeafTables, in the
+  // sibling action file's "HTML TABLE READER" section) pairs each value
+  // to its header by column INDEX, so a reordered or renamed column still
+  // works. The screening start comes from the table's own date/time
+  // column, NEVER the separate "Datum a čas transakce"/"Transaction date"
+  // line (the purchase timestamp, not the screening time — its label
+  // starts with the same words as the date column's own header, so
+  // header matching is exact equality, never a substring check). Location
+  // is the branch name ONLY (from the subject, or the body's own venue
+  // sentence) — the footer's registered-office address
+  // ("Cinema City Czech s.r.o.") is NEVER read or looked up. No end time
+  // exists, so the shared 2-hour DEFAULT_EVENT_DURATION_MINUTES default
+  // applies, same as enigoo.cz, Golden Tours and Colosseum/NPÚ. One event
+  // per order: several value rows (one per seat) or one row listing
+  // several seats both collapse into ONE event with one description line
+  // per row — an UNOBSERVED ASSUMPTION, since only a single-row,
+  // one-ticket sample has ever been seen; rows that disagree on
+  // date/time, film or screen are a hard, loud failure, never a silent
+  // pick. Dedup is keyed on the body's OWN order number, UNDASHED — never
+  // a PDF filename lookup, since the body-parser contract never receives
+  // attachments and the number is always in the body anyway. A content
+  // detector IS registered (cinemaCityHtmlHasOrderTable), REQUIRED:
+  // noreply@ is relayed through a bulk ESP (SendGrid) for a consumer
+  // brand, the same risk category as the Ticketmaster CZ incident; it
+  // checks for the order-details table alone, never also the order-number
+  // line, so a missing order number fails LOUDLY in the parser instead of
+  // silently skipping the mail. A PDF finder IS registered
+  // (findCinemaCityTicketPdfAttachment, matching the real
+  // "PrintAtHome-<digits>.pdf" attachment), but insertPdfIntoEvent ships
+  // FALSE below: dedup already comes from the body, so the reason to ship
+  // a PDF on elsewhere (the PDF supplies the identifier) does not apply
+  // here — the owner can turn it on to keep the QR code on the event.
+  //
   // Script Property override: 07-action-ticketing-portals-TICKETING_PORTALS
   // (json — array of {identifyingEmail, calendarId, insertPdfIntoEvent}
   // objects).
@@ -332,7 +383,7 @@ const TICKETING_PORTALS_ACTION_CONFIG = {
   // src/05-action-cfg-ics-import.js for the exact same JSON-vs-JS-object-
   // literal pitfall a real owner mistake already hit once for that other
   // JSON-typed setting):
-  // [{"identifyingEmail":"no-reply@enigoo.cz","calendarId":"abc123@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"rezervace@kinoart.cz","calendarId":"def456@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"noreply@ticketmaster.cz","calendarId":"ghi789@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"no-reply@app.entradio.cz","calendarId":"jkl012@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"hello@feverup.com","calendarId":"mno345@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"vstupenky@ticketportal.cz","calendarId":"pqr678@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"info@smsticket.cz","calendarId":"stu901@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"automat@webticket.cz","calendarId":"vwx234@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"info@mg.goout.net","calendarId":"yza567@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"assistant@curatedplanet.com","calendarId":"bcd890@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"vstupenky.npu@colosseum.eu","calendarId":"efg123@group.calendar.google.com","insertPdfIntoEvent":true}]
+  // [{"identifyingEmail":"no-reply@enigoo.cz","calendarId":"abc123@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"rezervace@kinoart.cz","calendarId":"def456@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"noreply@ticketmaster.cz","calendarId":"ghi789@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"no-reply@app.entradio.cz","calendarId":"jkl012@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"hello@feverup.com","calendarId":"mno345@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"vstupenky@ticketportal.cz","calendarId":"pqr678@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"info@smsticket.cz","calendarId":"stu901@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"automat@webticket.cz","calendarId":"vwx234@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"info@mg.goout.net","calendarId":"yza567@group.calendar.google.com","insertPdfIntoEvent":false},{"identifyingEmail":"assistant@curatedplanet.com","calendarId":"bcd890@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"vstupenky.npu@colosseum.eu","calendarId":"efg123@group.calendar.google.com","insertPdfIntoEvent":true},{"identifyingEmail":"noreply@cinemacity.cz","calendarId":"hij456@group.calendar.google.com","insertPdfIntoEvent":false}]
   get ticketingPortals() {
     return getJsonSetting(
       '07-action-ticketing-portals-TICKETING_PORTALS',
@@ -348,6 +399,7 @@ const TICKETING_PORTALS_ACTION_CONFIG = {
         { identifyingEmail: 'info@mg.goout.net', calendarId: null, insertPdfIntoEvent: false },
         { identifyingEmail: 'assistant@curatedplanet.com', calendarId: null, insertPdfIntoEvent: true },
         { identifyingEmail: 'vstupenky.npu@colosseum.eu', calendarId: null, insertPdfIntoEvent: true },
+        { identifyingEmail: 'noreply@cinemacity.cz', calendarId: null, insertPdfIntoEvent: false },
       ],
       isValidTicketingPortalsShape
     );

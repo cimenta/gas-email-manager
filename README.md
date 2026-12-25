@@ -8,7 +8,7 @@ Five actions ship today:
 
 - **ICS-to-Calendar import** — any sender, generic `.ics` calendar attachments
 - **Booking.com reservation management** — booking.com
-- **Ticketing-portal import** — enigoo.cz, Kino Art (kinoart.cz), Ticketmaster CZ (ticketmaster.cz), Entradio (app.entradio.cz), Fever (feverup.com), Ticketportal.cz (ticketportal.cz), smsticket (smsticket.cz), WebTicket (webticket.cz), GoOut (goout.net), Golden Tours (via curatedplanet.com), Colosseum/NPÚ (vstupenky.npu@colosseum.eu, Czech National Heritage Institute castles and chateaux)
+- **Ticketing-portal import** — enigoo.cz, Kino Art (kinoart.cz), Ticketmaster CZ (ticketmaster.cz), Entradio (app.entradio.cz), Fever (feverup.com), Ticketportal.cz (ticketportal.cz), smsticket (smsticket.cz), WebTicket (webticket.cz), GoOut (goout.net), Golden Tours (via curatedplanet.com), Colosseum/NPÚ (vstupenky.npu@colosseum.eu, Czech National Heritage Institute castles and chateaux), Cinema City (cinemacity.cz)
 - **Transport ticket import** — RegioJet (regiojet.cz), IDOS.cz (idos.svt.cz)
 - **Meetings** — body-sourced meeting invites with no `.ics` attachment, matched by sender domain; Teamio (teamio.com) ships first
 
@@ -248,6 +248,7 @@ only the extraction differs.
 | WebTicket (webticket.cz) | ics | the confirmation's own `.ics` attachment (seat, price and order details from the email body) |
 | GoOut (goout.net) | body | the schema.org reservation markup embedded in the email's HTML (exact start time; end time, section and price from the visible HTML) |
 | Colosseum / NPÚ (colosseum.eu) | PDF/OCR | the attached `Vstupenky.pdf` ticket only (the tax receipt and terms PDFs are ignored) |
+| Cinema City (cinemacity.cz) | body | the order-details table in the email's HTML (venue from the subject line) |
 
 A portal is assigned a mode implicitly, by which parser registry its sender
 address is registered in — there is no `mode` config field here (unlike the
@@ -329,12 +330,13 @@ Other portals put everything in the email body itself. This mode reads
 `message.getPlainBody()` and never touches Drive or OCR at all — no temp
 folder, no Doc conversion. When that comes back blank, the action renders
 the HTML body to plain text itself and parses that instead. A portal
-whose HTML carries schema.org reservation markup (GoOut) is read from
-the raw HTML instead, because any plain-text rendering throws that
-markup away. If that portal's `insertPdfIntoEvent` is on and it has a
-ticket PDF worth keeping, the PDF is moved straight into your permanent
-Drive folder and attached; there is nothing to clean up otherwise,
-because nothing was ever uploaded.
+whose HTML carries schema.org reservation markup (GoOut), or whose event
+data sits in a real HTML table (Cinema City), is read from the raw HTML
+instead, because any plain-text rendering throws that markup away or
+flattens the table's columns. If that portal's `insertPdfIntoEvent` is
+on and it has a ticket PDF worth keeping, the PDF is moved straight into
+your permanent Drive folder and attached; there is nothing to clean up
+otherwise, because nothing was ever uploaded.
 
 Each body-mode portal anchors on literal markers that actually appear in its
 own emails, never on line positions — email-to-plain-text rendering reflows
@@ -387,6 +389,29 @@ Wallet links in the email are never followed. Because the markup is the
 same one Gmail reads, Google Calendar's own "Events from Gmail" feature
 may add its own copy of the event. That copy is Google's, not this
 action's.
+
+**Cinema City** (`noreply@cinemacity.cz`) is worth calling out: its
+confirmation repeats the whole order twice, in Czech then in English, and
+each language's values are matched to their own column headers in a real
+HTML table, not to fixed positions — a renamed or reordered column (or an
+English fallback, when the Czech table can't be read) still works. The
+start time is the screening time printed in that table, never the separate
+transaction timestamp also printed in the email — that is just when the
+purchase was made. The location is the cinema's own name only, taken from
+the subject line (or, failing that, the body's own venue sentence); the
+email gives no street address for the cinema itself, only the company's
+unrelated registered-office address in the footer, which is never read.
+With no end time in the email, the 2-hour default applies. One event
+covers the whole order, however many seats it lists — whether that is
+several rows or one row naming several seats — and its description lists
+the screen, every seat, the ticket count, the total and the service fee,
+plus the order number. An order whose rows disagree about which screening
+they belong to is reported as a failure rather than guessed at. Dedup is
+keyed on the order number. Cinema City also sends newsletters from the
+same address, so a content detector admits a message only when the
+order-details table is actually present. The ticket PDF (its filename
+always starts with "PrintAtHome") can be attached when `insertPdfIntoEvent`
+is on (shipped off).
 
 **Entradio** (`no-reply@app.entradio.cz`) is worth calling out: it is a
 white-label platform many venues send through, not a venue itself, so the one

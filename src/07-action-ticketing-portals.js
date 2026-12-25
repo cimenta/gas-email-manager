@@ -57,7 +57,16 @@
  *     data, not literal-marker text and not `.ics`. This is a
  *     TECHNIQUE, not a fourth processing mode: admission, dedup, the PDF
  *     attachment and event creation are all shared, unchanged. See this
- *     file's "SCHEMA.ORG MICRODATA READER" section.
+ *     file's "SCHEMA.ORG MICRODATA READER" section. Since quick-261225-jck,
+ *     a FOURTH extraction technique exists within this same mode: for
+ *     Cinema City (noreply@cinemacity.cz), ALSO read from the RAW HTML
+ *     (TICKET_BODY_RAW_HTML_SENDERS), the parser pairs a header row of
+ *     column labels with one or more value rows in the SAME column order
+ *     via the new generic ticketingReadLeafTables — a real HTML TABLE,
+ *     not inline "Label: value" text and not microdata attributes. Still
+ *     a TECHNIQUE, not a fifth processing mode: admission, dedup, the PDF
+ *     attachment and event creation are all shared, unchanged. See this
+ *     file's "HTML TABLE READER" and "CINEMA CITY" sections.
  *   - ICS-sourced (Ticketportal.cz, quick-261005-orv; WebTicket.cz,
  *     quick-261028-h1n): the event data comes from the confirmation
  *     email's OWN `.ics` attachment, parsed by the EXISTING parseIcs
@@ -99,7 +108,11 @@
  * never read by this mode) and never the tax receipt's own number.
  * enigoo.cz's OPEN-VALIDITY tickets (debug/enigoo-open-validity-no-time) use
  * the FIRST page's printed "ID:" number — read from the ticket text, never
- * from the HTML body this branch also receives.
+ * from the HTML body this branch also receives. Cinema City's
+ * (quick-261225-jck) identifier is the body's own order number, UNDASHED
+ * (every non-digit stripped) — matching the PrintAtHome PDF filename's own
+ * digits and the ticket's own printed number, never the dashed form shown
+ * in the event description.
  *
  * ALL PORTAL-SPECIFIC PARSING LOGIC LIVES IN THIS ONE FILE: every parser is
  * a clearly-separated, well-named function/section within THIS file (e.g.
@@ -4294,6 +4307,483 @@ function gooutHtmlHasConfirmedReservation(html) {
   return true;
 }
 
+// =============================================================================
+// CINEMA CITY (noreply@cinemacity.cz) -- quick-261225-jck
+// =============================================================================
+//
+// The TWELFTH portal, BODY-SOURCED from the RAW HTML like GoOut
+// (TICKET_BODY_RAW_HTML_SENDERS), but reading a genuinely new shape: a real
+// HTML TABLE pairing one header row of column labels with one (or more)
+// value rows in the SAME column order, in BOTH Czech and English (the real
+// confirmation repeats everything twice, identical values) -- see this
+// file's "HTML TABLE READER" section above for ticketingReadLeafTables.
+//
+// EXTRACTION ORDER (D-03 to D-08), each step throwing before the next
+// runs: find the order-details table (trying every leaf table against the
+// Czech label set first, then every leaf table against the English set) ->
+// require at least one value row -> every value row's cell COUNT must
+// equal the header's -> every value row must AGREE with row 0 on
+// date/time, film and screen (D-08's MULTI-SEAT ASSUMPTION: several value
+// rows, or one row listing several seats, both collapse into ONE event --
+// never one event per row; rows that disagree are a hard failure, never a
+// silent pick) -> REQUIRED film title -> REQUIRED date/time cell, matched
+// and range-validated -> REQUIRED order number, read from a SEPARATE body
+// line (D-07), never from the table.
+//
+// REQUIRED vs OPTIONAL: the order-details table's dateTime and film
+// columns are REQUIRED (the table is not found at all without them); the
+// order number line is REQUIRED (the only dedup source — the body-parser
+// contract never receives attachments); screen, seat and ticket-count are
+// all OPTIONAL and copied verbatim into the description, never
+// interpreted; the total/fee lines are OPTIONAL.
+//
+// TWO TRAPS (D-05, D-06): the REGISTERED-OFFICE address in the footer
+// ("5. května 1746/22, Praha 4") is Cinema City Czech s.r.o.'s own company
+// address, never the cinema's -- it is never read or looked up, and
+// location is the branch name only (from the subject, or the body's own
+// venue sentence). The "Datum a čas transakce"/"Transaction date" line is
+// the PURCHASE timestamp, not the screening time -- its label starts with
+// the same words as the date COLUMN's own header, so header matching is
+// exact equality (collapsed whitespace, lowercased), never a substring
+// check, and this transaction line is never read by the date/time step at
+// all.
+//
+// D-08 ASSUMPTION, stated as an assumption: only a single-row, one-ticket
+// order has ever been observed. Both plausible multi-seat shapes (several
+// value rows, one per seat; or one row listing several seats) are
+// supported without guessing which is real.
+
+// CINEMA_CITY_DATE_TIME_PATTERN (quick-261225-jck) -- the whole date/time
+// cell, DD/MM/YYYY HH:MM, day first (confirmed by the sample's own day 28
+// and the ticket PDF's own "pondělí 28.12.2026").
+const CINEMA_CITY_DATE_TIME_PATTERN = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})$/;
+
+// CINEMA_CITY_ORDER_NUMBER_LINE_PATTERN (quick-261225-jck) -- the whole
+// order-number line, either language.
+const CINEMA_CITY_ORDER_NUMBER_LINE_PATTERN = /^(?:Číslo objednávky\/dokladu|Booking number):\s*(\d[\d\s-]*\d)$/i;
+
+// CINEMA_CITY_TOTAL_LINE_PATTERN (quick-261225-jck) -- the whole total
+// line, either language.
+const CINEMA_CITY_TOTAL_LINE_PATTERN = /^(?:Celkem|Total):\s*(\d[\d ]*(?:[.,]\d+)?\s*Kč)$/i;
+
+// CINEMA_CITY_FEE_LINE_PATTERN (quick-261225-jck) -- the whole convenience-
+// fee line, either language.
+const CINEMA_CITY_FEE_LINE_PATTERN = /^(?:Manipulační poplatek|Convenience fee):\s*(\d[\d ]*(?:[.,]\d+)?\s*Kč)$/i;
+
+// CINEMA_CITY_VENUE_SENTENCE_PATTERN (quick-261225-jck) -- the body's own
+// venue sentence, either language; the BODY FALLBACK for location (D-06)
+// when the subject's own literal prefix does not match.
+const CINEMA_CITY_VENUE_SENTENCE_PATTERN = /(?:rozhodli navštívit|ticket purchase to)\s+(Cinema City\s+[^!]+?)\s*!?$/i;
+
+// CINEMA_CITY_SUBJECT_PREFIX (quick-261225-jck, D-06) -- stripped as a
+// literal PREFIX match only (never a substring search anywhere in the
+// subject) to get the branch name; the fallback is the body's own venue
+// sentence above.
+const CINEMA_CITY_SUBJECT_PREFIX = 'Potvrzení transakce v ';
+
+// CINEMA_CITY_LABEL_SETS (quick-261225-jck, D-03) -- Czech first, then
+// English (lookup order matters: a leaf table is tried against EVERY
+// language before moving to the next table). Each label is already
+// lowercased, since header cells are compared via
+// cinemaCityNormalizeHeaderLabel (collapsed whitespace + lowercased) for
+// EXACT equality, never a substring match — this is what keeps the
+// transaction-date line (same leading words as the date column's own
+// header) from ever being mistaken for that header.
+const CINEMA_CITY_LABEL_SETS = [
+  { language: 'cs', dateTime: 'datum a čas', film: 'název filmu', screen: 'sál', count: 'počet vstupenek', seat: 'řada a sedadlo' },
+  { language: 'en', dateTime: 'date and hour', film: 'film title', screen: 'screen', count: 'no of tickets', seat: 'row and seat' },
+];
+
+/**
+ * cinemaCityNormalizeHeaderLabel (quick-261225-jck) — pure; collapses
+ * whitespace to a single space, trims, and lowercases, so a header cell's
+ * text can be compared to CINEMA_CITY_LABEL_SETS' own canonical labels by
+ * EXACT equality (D-03) regardless of the source markup's own internal
+ * padding/capitalization.
+ */
+function cinemaCityNormalizeHeaderLabel(text) {
+  return String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * cinemaCityCellValue (quick-261225-jck) — `row[index]`, or `''` when
+ * `index` is `-1` (the column is absent from this header) or the cell
+ * itself is empty/undefined. Centralizes the "-1 means absent" convention
+ * so every caller below treats a missing OPTIONAL column exactly like an
+ * empty one.
+ */
+function cinemaCityCellValue(row, index) {
+  if (index === -1 || !row) {
+    return '';
+  }
+  return row[index] || '';
+}
+
+/**
+ * cinemaCityFindOrderTable (D-03, quick-261225-jck) — tries every leaf
+ * table from ticketingReadLeafTables(html) against CINEMA_CITY_LABEL_SETS,
+ * CZECH FIRST, trying EVERY table before moving to the next language: the
+ * two language tables carry the SAME purchase, and reading both would
+ * double the seats, so only the first language whose column labels are
+ * found at all is ever used.
+ *
+ * Within each table, scans every row (not just row 0) for one containing
+ * BOTH the dateTime and film labels of the current language, compared by
+ * EXACT equality after cinemaCityNormalizeHeaderLabel. The FIRST such row
+ * found is the header; every row strictly after it, with at least one
+ * non-empty cell, is a value row (an all-empty row is a spacer and is
+ * IGNORED, per D-04 — never counted, never throwing on its own).
+ *
+ * Returns `null` when no table/language combination matches at all, else
+ * `{ labelSet, headerRow, headerCellCount, columnIndexes: { dateTime,
+ * film, screen, count, seat }, valueRows }` — `columnIndexes` entries are
+ * `-1` when that OPTIONAL column is absent from this header.
+ */
+function cinemaCityFindOrderTable(html) {
+  const tables = ticketingReadLeafTables(html);
+
+  for (let s = 0; s < CINEMA_CITY_LABEL_SETS.length; s++) {
+    const labelSet = CINEMA_CITY_LABEL_SETS[s];
+
+    for (let t = 0; t < tables.length; t++) {
+      const rows = tables[t];
+
+      for (let r = 0; r < rows.length; r++) {
+        const normalizedRow = rows[r].map(cinemaCityNormalizeHeaderLabel);
+        const dateTimeIndex = normalizedRow.indexOf(labelSet.dateTime);
+        const filmIndex = normalizedRow.indexOf(labelSet.film);
+
+        if (dateTimeIndex === -1 || filmIndex === -1) {
+          continue;
+        }
+
+        const valueRows = rows.slice(r + 1).filter(function (row) {
+          return row.some(function (cell) {
+            return cell !== '';
+          });
+        });
+
+        return {
+          labelSet: labelSet,
+          headerRow: rows[r],
+          headerCellCount: rows[r].length,
+          columnIndexes: {
+            dateTime: dateTimeIndex,
+            film: filmIndex,
+            screen: normalizedRow.indexOf(labelSet.screen),
+            count: normalizedRow.indexOf(labelSet.count),
+            seat: normalizedRow.indexOf(labelSet.seat),
+          },
+          valueRows: valueRows,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * cinemaCityTextLines (quick-261225-jck) — pure; strips comments, then
+ * collapses every whitespace RUN in the raw HTML source to a single space
+ * BEFORE rendering, which is what rejoins the venue sentence the source
+ * splits across two physical lines ("Cinema City\n Slovanský dům!"
+ * becomes one run of text with no embedded line break), then renders via
+ * ticketingHtmlToPlainText and splits on `\n`. Used for every body-level
+ * (non-table) line scan below: the order number, the total/fee amounts and
+ * the venue-sentence fallback.
+ */
+function cinemaCityTextLines(html) {
+  const stripped = ticketingStripHtmlScriptStyleAndComments(String(html || ''));
+  const collapsed = stripped.replace(/\s+/g, ' ');
+  return ticketingHtmlToPlainText(collapsed).split('\n');
+}
+
+/**
+ * cinemaCityVenueName (D-06, quick-261225-jck) — the branch name ONLY,
+ * NEVER the company's registered-office address (the footer, never read
+ * here at all). Subject FIRST: if `subject` starts with the literal
+ * CINEMA_CITY_SUBJECT_PREFIX, the rest of the subject is the venue.
+ * Otherwise, the FIRST line (in document order — Czech appears before
+ * English in a real confirmation) matching
+ * CINEMA_CITY_VENUE_SENTENCE_PATTERN. `''` when neither matches — the
+ * event is still created (WebTicket/GoOut precedent).
+ */
+function cinemaCityVenueName(lines, subject) {
+  if (typeof subject === 'string' && subject.indexOf(CINEMA_CITY_SUBJECT_PREFIX) === 0) {
+    return subject.slice(CINEMA_CITY_SUBJECT_PREFIX.length).trim();
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const match = CINEMA_CITY_VENUE_SENTENCE_PATTERN.exec(lines[i]);
+    if (match) {
+      return match[1].trim();
+    }
+  }
+
+  return '';
+}
+
+/**
+ * cinemaCityBuildTicketLine (D-08, quick-261225-jck) — one description
+ * line for ONE value row: the non-empty screen and seat cells verbatim,
+ * plus `<countLabel>: <count>` when the count cell is non-empty, joined by
+ * `' | '`. Any empty part is simply omitted — never an empty segment.
+ * `countLabel` is the matched language's OWN header text (D-03's "the
+ * count label is the matched language's own"), not a hardcoded string.
+ */
+function cinemaCityBuildTicketLine(row, columnIndexes, countLabel) {
+  const parts = [];
+  const screenValue = cinemaCityCellValue(row, columnIndexes.screen);
+  const seatValue = cinemaCityCellValue(row, columnIndexes.seat);
+  const countValue = cinemaCityCellValue(row, columnIndexes.count);
+
+  if (screenValue) {
+    parts.push(screenValue);
+  }
+  if (seatValue) {
+    parts.push(seatValue);
+  }
+  if (countValue) {
+    parts.push(countLabel + ': ' + countValue);
+  }
+
+  return parts.join(' | ');
+}
+
+/**
+ * parseCinemaCityTicketHtml (D-01 to D-08, quick-261225-jck) — the
+ * noreply@cinemacity.cz ticket-BODY parser. `html` is the message's RAW
+ * HTML body (TICKET_BODY_RAW_HTML_SENDERS / ticketingBodyInputForSender,
+ * D-02): Cinema City's event data lives in a real HTML TABLE pairing a
+ * header row of column labels with one or more value rows in the same
+ * column order — every plain-text rendering drops empty cells and shifts
+ * every later column, exactly the "unnumbered seating" trap this parser
+ * avoids by reading the raw markup. `referenceDate` exists only for the
+ * shared BODY-PARSER CONTRACT and is IGNORED — the year comes from the
+ * table's own DD/MM/YYYY date column.
+ *
+ * See this section's banner above for the full extraction order, the
+ * REQUIRED/OPTIONAL field split, the registered-office and
+ * transaction-time traps, and the D-08 multi-seat ASSUMPTION.
+ *
+ * description (joined with a blank line, any empty paragraph simply
+ * omitted): eventName; location; the date/time cell's own raw text; one
+ * cinemaCityBuildTicketLine per value row, joined by `'\n'`; 'Celkem: ' +
+ * the matched total amount and/or 'Manipulační poplatek: ' + the matched
+ * fee amount, joined by `'\n'`, only the ones found; 'Číslo objednávky: '
+ * + the matched order-number line's OWN (dashed) text (D-07 — the owner's
+ * own inbox search uses this dashed form; `ticketIdentifier` is the
+ * UNDASHED digits of this same text).
+ *
+ * Every thrown message starts with 'Unrecognized Cinema City ticket HTML:
+ * ' or is a '<Field> out of range' message, and ALWAYS ends with '. Full
+ * raw HTML body:\n' + rawHtml, this file's DIAGNOSTIC-ON-FAILURE
+ * convention.
+ *
+ * Return shape: `{ eventName, location, year, month, day, hour, minute,
+ * ticketIdentifier, description }`. No `end` is ever set, so the shared
+ * DEFAULT_EVENT_DURATION_MINUTES (120) applies — the real sample has no
+ * end time at all.
+ */
+function parseCinemaCityTicketHtml(html, referenceDate, subject) {
+  const rawHtml = String(html || '');
+  const diagnosticSuffix = '. Full raw HTML body:\n' + rawHtml;
+
+  const order = cinemaCityFindOrderTable(rawHtml);
+  if (!order) {
+    throw new Error('Unrecognized Cinema City ticket HTML: no order-details table found' + diagnosticSuffix);
+  }
+
+  if (order.valueRows.length === 0) {
+    throw new Error('Unrecognized Cinema City ticket HTML: order-details table has a header but no value row' + diagnosticSuffix);
+  }
+
+  for (let i = 0; i < order.valueRows.length; i++) {
+    if (order.valueRows[i].length !== order.headerCellCount) {
+      throw new Error(
+        'Unrecognized Cinema City ticket HTML: a value row has ' +
+          order.valueRows[i].length +
+          ' cells, expected ' +
+          order.headerCellCount +
+          diagnosticSuffix
+      );
+    }
+  }
+
+  const firstRow = order.valueRows[0];
+  const firstDateTimeText = cinemaCityCellValue(firstRow, order.columnIndexes.dateTime);
+  const firstFilm = cinemaCityCellValue(firstRow, order.columnIndexes.film);
+  const firstScreen = cinemaCityCellValue(firstRow, order.columnIndexes.screen);
+
+  for (let i = 1; i < order.valueRows.length; i++) {
+    const row = order.valueRows[i];
+    if (
+      cinemaCityCellValue(row, order.columnIndexes.dateTime) !== firstDateTimeText ||
+      cinemaCityCellValue(row, order.columnIndexes.film) !== firstFilm ||
+      cinemaCityCellValue(row, order.columnIndexes.screen) !== firstScreen
+    ) {
+      throw new Error(
+        'Unrecognized Cinema City ticket HTML: the order-details table carries more than one distinct screening (date/time, film or screen differ between value rows); one event per order cannot be built safely' +
+          diagnosticSuffix
+      );
+    }
+  }
+
+  const eventName = firstFilm;
+  if (!eventName) {
+    throw new Error('Unrecognized Cinema City ticket HTML: the order-details table carries no film title' + diagnosticSuffix);
+  }
+
+  const dateTimeMatch = CINEMA_CITY_DATE_TIME_PATTERN.exec(firstDateTimeText);
+  if (!dateTimeMatch) {
+    throw new Error('Unrecognized Cinema City ticket HTML: unrecognized date/time cell "' + firstDateTimeText + '"' + diagnosticSuffix);
+  }
+
+  const day = Number(dateTimeMatch[1]);
+  const month = Number(dateTimeMatch[2]);
+  const year = Number(dateTimeMatch[3]);
+  const hour = Number(dateTimeMatch[4]);
+  const minute = Number(dateTimeMatch[5]);
+
+  if (month < 1 || month > 12) {
+    throw new Error('Month out of range (' + month + ') in Cinema City ticket date/time cell' + diagnosticSuffix);
+  }
+  if (day < 1 || day > 31) {
+    throw new Error('Day out of range (' + day + ') in Cinema City ticket date/time cell' + diagnosticSuffix);
+  }
+  if (hour < 0 || hour > 23) {
+    throw new Error('Hour out of range (' + hour + ') in Cinema City ticket date/time cell' + diagnosticSuffix);
+  }
+  if (minute < 0 || minute > 59) {
+    throw new Error('Minute out of range (' + minute + ') in Cinema City ticket date/time cell' + diagnosticSuffix);
+  }
+
+  const lines = cinemaCityTextLines(rawHtml);
+
+  let orderNumberMatch = null;
+  for (let i = 0; i < lines.length; i++) {
+    const match = CINEMA_CITY_ORDER_NUMBER_LINE_PATTERN.exec(lines[i]);
+    if (match) {
+      orderNumberMatch = match;
+      break;
+    }
+  }
+  if (!orderNumberMatch) {
+    throw new Error('Unrecognized Cinema City ticket HTML: no order number found' + diagnosticSuffix);
+  }
+  const orderNumberText = orderNumberMatch[1];
+  const ticketIdentifier = orderNumberText.replace(/[^\d]/g, '');
+
+  const location = cinemaCityVenueName(lines, subject);
+
+  let totalText = '';
+  let feeText = '';
+  for (let i = 0; i < lines.length; i++) {
+    if (!totalText) {
+      const totalMatch = CINEMA_CITY_TOTAL_LINE_PATTERN.exec(lines[i]);
+      if (totalMatch) {
+        totalText = totalMatch[1];
+      }
+    }
+    if (!feeText) {
+      const feeMatch = CINEMA_CITY_FEE_LINE_PATTERN.exec(lines[i]);
+      if (feeMatch) {
+        feeText = feeMatch[1];
+      }
+    }
+  }
+
+  const countLabel = cinemaCityCellValue(order.headerRow, order.columnIndexes.count).trim();
+  const ticketLines = order.valueRows.map(function (row) {
+    return cinemaCityBuildTicketLine(row, order.columnIndexes, countLabel);
+  });
+
+  const amountLines = [];
+  if (totalText) {
+    amountLines.push('Celkem: ' + totalText);
+  }
+  if (feeText) {
+    amountLines.push('Manipulační poplatek: ' + feeText);
+  }
+
+  const descriptionParagraphs = [eventName];
+  if (location) {
+    descriptionParagraphs.push(location);
+  }
+  descriptionParagraphs.push(firstDateTimeText);
+  if (ticketLines.length > 0) {
+    descriptionParagraphs.push(ticketLines.join('\n'));
+  }
+  if (amountLines.length > 0) {
+    descriptionParagraphs.push(amountLines.join('\n'));
+  }
+  descriptionParagraphs.push('Číslo objednávky: ' + orderNumberText);
+
+  return {
+    eventName: eventName,
+    location: location,
+    year: year,
+    month: month - 1,
+    day: day,
+    hour: hour,
+    minute: minute,
+    ticketIdentifier: ticketIdentifier,
+    description: descriptionParagraphs.join('\n\n'),
+  };
+}
+
+/**
+ * cinemaCityHtmlHasOrderTable (D-09, quick-261225-jck) — the REQUIRED
+ * content detector for noreply@cinemacity.cz: noreply@ is relayed through
+ * a bulk ESP (SendGrid) for a consumer brand, the same risk class as the
+ * Ticketmaster CZ incident. Returns a LITERAL boolean,
+ * `cinemaCityFindOrderTable(html) !== null`, and NEVER throws.
+ *
+ * Deliberately does NOT also require the order-number line (which the
+ * task brief suggested): requiring it here would turn a relabeled/missing
+ * order number into a silent SKIP, whereas checking it in
+ * parseCinemaCityTicketHtml turns it into a LOUD failure — the same
+ * reasoning as GoOut's own detector leaving completeness to the parser.
+ *
+ * ACCEPTED LIMITATION: if Cinema City ever renames the table's date or
+ * film header in BOTH languages, the mail is skipped silently.
+ */
+function cinemaCityHtmlHasOrderTable(html) {
+  return cinemaCityFindOrderTable(String(html || '')) !== null;
+}
+
+/**
+ * findCinemaCityTicketPdfAttachment (D-10, quick-261225-jck) — Cinema
+ * City's own ticket-PDF finder, for the OPTIONAL `insertPdfIntoEvent`
+ * attachment path. The real confirmation's one PDF attachment is named
+ * `PrintAtHome-<15 digits>.pdf`, plain ASCII in both Content-Type and
+ * Content-Disposition (no RFC 2047 caveat, unlike smsticket.cz's own
+ * finder's LIVE CAVEAT). Returns the FIRST qualifying PDF attachment whose
+ * name contains the literal "PrintAtHome", or `null` — same discipline as
+ * findSmsticketTicketPdfAttachment/findGooutTicketPdfAttachment above.
+ * Whether a multi-ticket order sends one PDF or several is unknown; only
+ * the first would ever be attached.
+ *
+ * SCOPE LIMITATION: a differently-named attachment would need handling
+ * THEN, with real data. Pure, no GAS globals.
+ */
+function findCinemaCityTicketPdfAttachment(message) {
+  const pdfAttachments = findTicketPdfAttachments(message);
+
+  for (let i = 0; i < pdfAttachments.length; i++) {
+    const name = pdfAttachments[i].getName() || '';
+    if (name.indexOf('PrintAtHome') !== -1) {
+      return pdfAttachments[i];
+    }
+  }
+
+  return null;
+}
+
 /**
  * TICKET_BODY_PARSERS_BY_IDENTIFYING_EMAIL — the local (single-file)
  * registry mapping a BODY-SOURCED ticketing portal's `identifyingEmail`
@@ -4325,6 +4815,11 @@ const TICKET_BODY_PARSERS_BY_IDENTIFYING_EMAIL = {
   // from the RAW HTML via TICKET_BODY_RAW_HTML_SENDERS (D-01), never a
   // plain-text rendering.
   'info@mg.goout.net': parseGooutTicketHtml,
+  // The twelfth portal, Cinema City (quick-261225-jck) -- ALSO
+  // BODY-SOURCED from the RAW HTML (TICKET_BODY_RAW_HTML_SENDERS below),
+  // but reading a real HTML TABLE paired by column, never microdata
+  // attributes.
+  'noreply@cinemacity.cz': parseCinemaCityTicketHtml,
 };
 
 /**
@@ -4348,7 +4843,9 @@ const TICKET_BODY_PARSERS_BY_IDENTIFYING_EMAIL = {
 // attachment, never Drive/OCR. Also NO 'info@mg.goout.net' key
 // (quick-261029-pmx) -- no OCR is needed; the HTML's own schema.org
 // microdata carries everything (TICKET_BODY_PARSERS_BY_IDENTIFYING_EMAIL
-// above).
+// above). Also NO 'noreply@cinemacity.cz' key (quick-261225-jck, D-01) --
+// no OCR is needed; the HTML's own order-details table carries everything
+// (TICKET_BODY_PARSERS_BY_IDENTIFYING_EMAIL above).
 const TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL = {
   'no-reply@enigoo.cz': parseEnigooTicketText,
   // The tenth portal, Golden Tours (quick-261120-ue1) -- the SECOND
@@ -4392,7 +4889,10 @@ const TICKET_PDF_MODE_BODY_HTML_SENDERS = ['no-reply@enigoo.cz'];
 // DELIBERATE ABSENCE: there is NO 'info@mg.goout.net' entry here
 // (quick-261029-pmx) -- the real confirmation carries no .ics attachment
 // at all; its event data comes entirely from the raw HTML's own
-// schema.org microdata (TICKET_BODY_RAW_HTML_SENDERS above).
+// schema.org microdata (TICKET_BODY_RAW_HTML_SENDERS above). Also NO
+// 'noreply@cinemacity.cz' entry (quick-261225-jck, D-01) -- the real
+// confirmation carries no .ics attachment either; its event data comes
+// entirely from the raw HTML's own order-details table.
 const TICKET_ICS_MODE_SENDERS = ['vstupenky@ticketportal.cz', 'automat@webticket.cz'];
 
 /**
@@ -5108,6 +5608,8 @@ const TICKET_BODY_MODE_PDF_FINDERS_BY_IDENTIFYING_EMAIL = {
   // The ninth portal, GoOut (quick-261029-pmx, D-11) -- a hard receipt
   // exclusion, never an "only remaining PDF" fallback.
   'info@mg.goout.net': findGooutTicketPdfAttachment,
+  // The twelfth portal, Cinema City (quick-261225-jck, D-10).
+  'noreply@cinemacity.cz': findCinemaCityTicketPdfAttachment,
 };
 
 /**
@@ -5145,7 +5647,10 @@ const TICKET_BODY_MODE_PDF_FINDERS_BY_IDENTIFYING_EMAIL = {
 // D-18) -- its ticket PDF travels WITH the message
 // (findGooutTicketPdfAttachment above); the .pkpass Apple Wallet links in
 // its body are bearer links and are NEVER followed or fetched; no new
-// OAuth scope is needed.
+// OAuth scope is needed. Also NO 'noreply@cinemacity.cz' key
+// (quick-261225-jck) -- its ticket PDF travels WITH the message
+// (findCinemaCityTicketPdfAttachment above); its body's tracking links are
+// never followed; no new OAuth scope is needed.
 const TICKET_BODY_MODE_ATTACHMENT_FETCHERS_BY_IDENTIFYING_EMAIL = {
   'no-reply@app.entradio.cz': fetchEntradioAttachments,
 };
@@ -5182,6 +5687,10 @@ const TICKET_BODY_CONTENT_DETECTORS_BY_IDENTIFYING_EMAIL = {
   // info@mg.goout.net (quick-261029-pmx, D-10) -- REQUIRED: GoOut is a
   // bulk ESP (Mailgun) and markets through this same pipeline.
   'info@mg.goout.net': gooutHtmlHasConfirmedReservation,
+  // noreply@cinemacity.cz (quick-261225-jck, D-09) -- REQUIRED: relayed
+  // through a bulk ESP (SendGrid) for a consumer brand, the same risk
+  // class as the Ticketmaster CZ incident.
+  'noreply@cinemacity.cz': cinemaCityHtmlHasOrderTable,
 };
 // DELIBERATE ABSENCE: there is NO 'automat@webticket.cz' key here
 // (D-09, quick-261028-h1n). This registry gates BODY-mode admission only;
@@ -5342,16 +5851,23 @@ function ticketingMessageBodyText(message) {
 }
 
 /**
- * TICKET_BODY_RAW_HTML_SENDERS (D-01, quick-261029-pmx) — the list of
- * BODY-SOURCED portals whose confirmation must be read from the RAW HTML
- * body (`message.getBody()`) rather than any plain-text rendering. Built
+ * TICKET_BODY_RAW_HTML_SENDERS (D-01, quick-261029-pmx; SECOND entry added
+ * quick-261225-jck, D-02) — the list of BODY-SOURCED portals whose
+ * confirmation must be read from the RAW HTML body (`message.getBody()`)
+ * rather than any plain-text rendering, for TWO DIFFERENT reasons. Built
  * for GoOut (info@mg.goout.net): its event data lives entirely in
  * schema.org EventReservation microdata (itemprop/content/href
  * attributes), and EVERY plain-text rendering throws those attributes
  * away — both Gmail's own getPlainBody() of an HTML-only message (the
  * Fever situation: no text/plain part at all) and this file's own
  * ticketingHtmlToPlainText (D-02, quick-261026-ma6), which renders tag
- * TEXT content, never attribute values.
+ * TEXT content, never attribute values. Cinema City
+ * (noreply@cinemacity.cz) is here for a DIFFERENT reason: its event data
+ * lives in a real HTML TABLE's column structure (one row of headers, one
+ * of values), and ticketingHtmlToPlainText puts every cell on its own
+ * line and DROPS empty cells entirely — a blank seat cell (unnumbered
+ * seating) would shift every later value by one column with no error at
+ * all. Only the raw markup keeps that row/column structure intact.
  *
  * This is a per-sender TECHNIQUE, not a fourth processing mode (see
  * ticketingBodyInputForSender below): admission, dedup, the PDF finder,
@@ -5365,7 +5881,7 @@ function ticketingMessageBodyText(message) {
  * INVARIANT (tested): every entry here also has a
  * TICKET_BODY_PARSERS_BY_IDENTIFYING_EMAIL entry.
  */
-const TICKET_BODY_RAW_HTML_SENDERS = ['info@mg.goout.net'];
+const TICKET_BODY_RAW_HTML_SENDERS = ['info@mg.goout.net', 'noreply@cinemacity.cz'];
 
 /**
  * ticketingMessageRawHtml (D-01, quick-261029-pmx) — pure-over-its-argument
@@ -5654,6 +6170,132 @@ function ticketingReadMicrodataItems(html, itemTypeName) {
   }
 
   return results;
+}
+
+// =============================================================================
+// HTML TABLE READER (quick-261225-jck)
+// =============================================================================
+//
+// Built for Cinema City (noreply@cinemacity.cz): a FOURTH extraction
+// TECHNIQUE in this file, distinct from free-text literal-marker parsing
+// (every TICKET_BODY_PARSERS_BY_IDENTIFYING_EMAIL parser besides GoOut and
+// Cinema City), `.ics` parsing (parseIcs) and the schema.org MICRODATA
+// reader above (GoOut). Cinema City's order-details table is a real HTML
+// `<table>` with ONE header row of plain-text column labels and ONE (or
+// more) value row in the SAME column order -- not inline "Label: value"
+// text and not microdata attributes. Pairing a value to its header BY
+// COLUMN INDEX, rather than by its position in a flattened text rendering,
+// is what survives an empty cell (unnumbered seating) or a reordered/
+// renamed column without silently shifting every later value by one.
+//
+// WHY comments must be stripped FIRST: the real email's Outlook conditional
+// comments (`<!--[if mso]>...<![endif]-->`) contain their OWN unclosed
+// `<table>`/`<tr>` tags -- scanning for leaf tables before removing
+// comments would either fold a commented-out table into a real one, or
+// leave a dangling opening tag that desyncs every later match.
+//
+// WHY NOT XmlService or a DOM library: the same reasons as the microdata
+// reader's own banner above -- this HTML is not well-formed XML (a void
+// `<br>`, Outlook conditional comments) and Apps Script has no runtime npm
+// dependencies.
+//
+// LIMITATION: a table with ANOTHER table nested inside one of its OWN cells
+// is not a "leaf" table and is never returned on its own -- only the
+// innermost table is. A genuinely nested DATA table (not merely a layout
+// table wrapping one) has never been observed and would need its own
+// handling then.
+
+// TICKETING_LEAF_TABLE_PATTERN (quick-261225-jck) -- matches one INNERMOST
+// `<table>` element (no further `<table` inside its own content): the
+// negated lookahead `(?!<table\b)` rejects a nested opening tag one
+// character at a time, so this can only ever match a table whose content
+// never reopens the tag -- never a nested quantifier (T-261225-05).
+// `g`-flagged; every caller resets `lastIndex` to 0 first.
+const TICKETING_LEAF_TABLE_PATTERN = /<table\b[^>]*>((?:(?!<table\b)[\s\S])*?)<\/table>/gi;
+
+// TICKETING_TABLE_ROW_PATTERN (quick-261225-jck) -- matches one `<tr>`
+// element's inner content, bounded the SAME way as the table pattern above:
+// `(?!<tr\b)` stops the content at the next `<tr>` opening, never scanning
+// past it looking for a `</tr>` that may not exist. Safe because this
+// pattern only ever runs against an already-identified LEAF table's own
+// content (never containing a nested `<table>`, so never a nested `<tr>`
+// either) -- rows within it are always siblings. Without this bound, an
+// unclosed `<tr>` repeated N times made every failed match rescan the
+// remaining text, an O(N^2) blowup measured at ~12.8s on 60,000 unclosed
+// `<tr>` tags (T-261225-05's own regression: the mitigation this threat
+// cites was measured against the table pattern only, never this one).
+// `g`-flagged; every caller resets `lastIndex` to 0 first.
+const TICKETING_TABLE_ROW_PATTERN = /<tr\b[^>]*>((?:(?!<tr\b)[\s\S])*?)<\/tr>/gi;
+
+// TICKETING_TABLE_CELL_PATTERN (quick-261225-jck) -- matches one `<td>` or
+// `<th>` element's inner content, bounded the same way as the row pattern
+// above: `(?!<t[dh]\b)` stops at the next cell opening rather than scanning
+// to the end of the row looking for a closing tag that may not exist (the
+// same O(N^2) blowup on unclosed `<td>`/`<th>` tags, ~12.8s on 60,000,
+// fixed the same way). Safe for the same reason: cells never nest another
+// cell directly (a nested `<table>` inside a cell is excluded upstream by
+// the leaf-table match, so its own `<td>`/`<th>` never reach this content
+// either). `g`-flagged; every caller resets `lastIndex` to 0 first.
+const TICKETING_TABLE_CELL_PATTERN = /<t[dh]\b[^>]*>((?:(?!<t[dh]\b)[\s\S])*?)<\/t[dh]>/gi;
+
+/**
+ * ticketingReadLeafTables (quick-261225-jck) — a GENERIC leaf-table reader,
+ * regex/string-based like every other parser in this file (see this
+ * section's banner for the why-not list). `html` is stripped of style,
+ * script and comments FIRST (ticketingStripHtmlScriptStyleAndComments) —
+ * the real email's Outlook conditional comments contain their own unclosed
+ * `<table>`/`<tr>` tags, so comments must be gone before any table
+ * matching; this is also what makes a table living entirely inside a
+ * comment disappear along with it, rather than needing its own check.
+ *
+ * Returns an array of tables, each an array of rows, each an array of
+ * CLEANED cell texts (`<th>` and `<td>` both count; each cell is rendered
+ * via ticketingHtmlToPlainText, then any remaining internal newline is
+ * collapsed to a space and the result trimmed — the plan's "one line per
+ * cell" rule — so an empty cell is kept as `''`, never dropped). Every
+ * scanning regex has its own `lastIndex` reset to 0 before use. Only
+ * INNERMOST ("leaf") tables are returned — a table with another table
+ * nested inside one of its own cells is not a leaf and contributes
+ * nothing on its own; its nested table(s) are still found.
+ *
+ * NEVER throws; `null`/`undefined`/`''` all return `[]`.
+ */
+function ticketingReadLeafTables(html) {
+  const text = ticketingStripHtmlScriptStyleAndComments(String(html || ''));
+  const tables = [];
+
+  TICKETING_LEAF_TABLE_PATTERN.lastIndex = 0;
+  let tableMatch = TICKETING_LEAF_TABLE_PATTERN.exec(text);
+
+  while (tableMatch !== null) {
+    const tableContent = tableMatch[1];
+    const rows = [];
+
+    TICKETING_TABLE_ROW_PATTERN.lastIndex = 0;
+    let rowMatch = TICKETING_TABLE_ROW_PATTERN.exec(tableContent);
+
+    while (rowMatch !== null) {
+      const rowContent = rowMatch[1];
+      const cells = [];
+
+      TICKETING_TABLE_CELL_PATTERN.lastIndex = 0;
+      let cellMatch = TICKETING_TABLE_CELL_PATTERN.exec(rowContent);
+
+      while (cellMatch !== null) {
+        const cellText = ticketingHtmlToPlainText(cellMatch[1]).replace(/\n/g, ' ').trim();
+        cells.push(cellText);
+        cellMatch = TICKETING_TABLE_CELL_PATTERN.exec(rowContent);
+      }
+
+      rows.push(cells);
+      rowMatch = TICKETING_TABLE_ROW_PATTERN.exec(tableContent);
+    }
+
+    tables.push(rows);
+    tableMatch = TICKETING_LEAF_TABLE_PATTERN.exec(text);
+  }
+
+  return tables;
 }
 
 /**
@@ -6296,14 +6938,18 @@ function processTicketPdfAttachment(attachment, portal, message) {
  * pre-existing body parsers each take fewer parameters and simply ignore the
  * extra arguments, so their behavior is unchanged.
  *
- * RAW-HTML BODY SOURCE (quick-261029-pmx, D-01): `senderKey` is computed
- * ONCE at the top and reused by every lookup below. For a sender in
- * TICKET_BODY_RAW_HTML_SENDERS (GoOut), step 1 logs a dedicated line and
- * reads `ticketingBodyInputForSender(message, senderKey)` directly —
- * `message.getPlainBody()` is NEVER called for such a sender, since its
+ * RAW-HTML BODY SOURCE (quick-261029-pmx, D-01; quick-261225-jck, D-02):
+ * `senderKey` is computed ONCE at the top and reused by every lookup
+ * below. For a sender in TICKET_BODY_RAW_HTML_SENDERS (GoOut, Cinema
+ * City), step 1 logs a dedicated line and reads
+ * `ticketingBodyInputForSender(message, senderKey)` directly —
+ * `message.getPlainBody()` is NEVER called for such a sender. GoOut's
  * event data lives only in HTML tag attributes that every plain-text
- * rendering discards. Every other sender keeps the EXACT pre-existing
- * blank-plain-body-then-HTML-fallback behavior.
+ * rendering discards; Cinema City's lives in a table's column structure
+ * that every plain-text rendering flattens and drops empty cells from —
+ * two different reasons for the same raw-HTML requirement (see
+ * TICKET_BODY_RAW_HTML_SENDERS' own JSDoc). Every other sender keeps the
+ * EXACT pre-existing blank-plain-body-then-HTML-fallback behavior.
  *
  * GAS-only (GmailMessage/DriveApp/CalendarApp/Calendar globals) — not
  * unit-tested, proven only by the live checkpoint; the pure logic it
@@ -6315,7 +6961,7 @@ function processTicketFromMessageBody(message, portal) {
 
   let bodyText;
   if (TICKET_BODY_RAW_HTML_SENDERS.indexOf(senderKey) !== -1) {
-    console.log('Ticketing portal: reading the raw HTML body (schema.org microdata) for ' + portal.identifyingEmail + '.');
+    console.log('Ticketing portal: reading the raw HTML body for ' + portal.identifyingEmail + '.');
     bodyText = ticketingBodyInputForSender(message, senderKey);
   } else {
     const rawPlainBody = message.getPlainBody();
@@ -6828,6 +7474,15 @@ if (typeof module !== 'undefined' && module.exports) {
     // seam processTicketPdfAttachment calls every parser through.
     TICKET_PDF_MODE_BODY_HTML_SENDERS: TICKET_PDF_MODE_BODY_HTML_SENDERS,
     ticketingInvokePdfTextParser: ticketingInvokePdfTextParser,
+    // The twelfth portal, Cinema City (quick-261225-jck) -- BODY-SOURCED
+    // from a real HTML header/value table, read out of its raw HTML.
+    parseCinemaCityTicketHtml: parseCinemaCityTicketHtml,
+    cinemaCityHtmlHasOrderTable: cinemaCityHtmlHasOrderTable,
+    findCinemaCityTicketPdfAttachment: findCinemaCityTicketPdfAttachment,
+    cinemaCityFindOrderTable: cinemaCityFindOrderTable,
+    // The generic HTML TABLE READER (quick-261225-jck), built for Cinema
+    // City but written generically.
+    ticketingReadLeafTables: ticketingReadLeafTables,
   };
 }
 

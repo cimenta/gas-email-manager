@@ -94,6 +94,14 @@ const {
   // third (raw HTML body) argument.
   TICKET_PDF_MODE_BODY_HTML_SENDERS,
   ticketingInvokePdfTextParser,
+  // quick-261225-jck: the TWELFTH portal, Cinema City
+  // (noreply@cinemacity.cz), BODY-SOURCED from an HTML header/value table
+  // read out of its raw HTML.
+  parseCinemaCityTicketHtml,
+  cinemaCityHtmlHasOrderTable,
+  cinemaCityFindOrderTable,
+  findCinemaCityTicketPdfAttachment,
+  ticketingReadLeafTables,
 } = require('../src/07-action-ticketing-portals.js');
 
 // Separately required so tests derive the real event objects from the real
@@ -1502,11 +1510,11 @@ test('TICKETING_PORTALS_ACTION_CONFIG: the shipped default seeds a THIRD entry f
   assert.equal(resolveTicketingCalendarId(thirdPortal, 'DEFAULT_CAL'), 'DEFAULT_CAL');
 });
 
-test('TICKETING_PORTALS_ACTION_CONFIG: regression guard -- entries 0 and 1 are still the unchanged enigoo.cz and Kino Art entries, array length is 11 (updated quick-261120-ue1, quick-261210-w1v)', () => {
+test('TICKETING_PORTALS_ACTION_CONFIG: regression guard -- entries 0 and 1 are still the unchanged enigoo.cz and Kino Art entries, array length is 12 (updated quick-261120-ue1, quick-261210-w1v, quick-261225-jck)', () => {
   const { TICKETING_PORTALS_ACTION_CONFIG } = require('../src/07-action-cfg-ticketing-portals.js');
   const portals = TICKETING_PORTALS_ACTION_CONFIG.ticketingPortals;
 
-  assert.equal(portals.length, 11);
+  assert.equal(portals.length, 12);
   assert.deepEqual(portals[0], { identifyingEmail: 'no-reply@enigoo.cz', calendarId: null, insertPdfIntoEvent: false });
   assert.deepEqual(portals[1], { identifyingEmail: 'rezervace@kinoart.cz', calendarId: null, insertPdfIntoEvent: false });
 });
@@ -1876,10 +1884,16 @@ test('TICKET_BODY_CONTENT_DETECTORS_BY_IDENTIFYING_EMAIL: noreply@ticketmaster.c
   assert.strictEqual(TICKET_BODY_CONTENT_DETECTORS_BY_IDENTIFYING_EMAIL['noreply@ticketmaster.cz'], ticketmasterCzTextHasOrderDetails);
 });
 
-test('TICKET_BODY_CONTENT_DETECTORS_BY_IDENTIFYING_EMAIL: has NO entry for Kino Art or Entradio -- the fix is scoped to Ticketmaster CZ (and, since quick-260921-gj0, Fever) only, the Kino Art/Entradio variants are unverified, and, since quick-261026-ma6, smsticket.cz, and, since quick-261029-pmx, GoOut', () => {
+test('TICKET_BODY_CONTENT_DETECTORS_BY_IDENTIFYING_EMAIL: has NO entry for Kino Art or Entradio -- the fix is scoped to Ticketmaster CZ (and, since quick-260921-gj0, Fever) only, the Kino Art/Entradio variants are unverified, and, since quick-261026-ma6, smsticket.cz, since quick-261029-pmx, GoOut, and, since quick-261225-jck, Cinema City', () => {
   assert.equal(Object.prototype.hasOwnProperty.call(TICKET_BODY_CONTENT_DETECTORS_BY_IDENTIFYING_EMAIL, 'rezervace@kinoart.cz'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(TICKET_BODY_CONTENT_DETECTORS_BY_IDENTIFYING_EMAIL, 'no-reply@app.entradio.cz'), false);
-  assert.deepEqual(Object.keys(TICKET_BODY_CONTENT_DETECTORS_BY_IDENTIFYING_EMAIL), ['noreply@ticketmaster.cz', 'hello@feverup.com', 'info@smsticket.cz', 'info@mg.goout.net']);
+  assert.deepEqual(Object.keys(TICKET_BODY_CONTENT_DETECTORS_BY_IDENTIFYING_EMAIL), [
+    'noreply@ticketmaster.cz',
+    'hello@feverup.com',
+    'info@smsticket.cz',
+    'info@mg.goout.net',
+    'noreply@cinemacity.cz',
+  ]);
 });
 
 test('FAIL-OPEN on a missing detector: a Kino Art message with an EMPTY body still yields exactly one "body"-mode job -- unchanged from before the fix', () => {
@@ -4295,9 +4309,9 @@ test('TICKETING_PORTALS_ACTION_CONFIG.ticketingPortals: the shipped default fift
   assert.equal(resolveTicketingCalendarId(portals[4], 'GLOBAL_DEFAULT_CAL'), 'GLOBAL_DEFAULT_CAL');
 });
 
-test('TICKETING_PORTALS_ACTION_CONFIG.ticketingPortals: regression guard -- entries 0-3 (enigoo.cz, Kino Art, Ticketmaster CZ, Entradio) are unchanged and the array length is 11 (updated quick-261120-ue1, quick-261210-w1v)', () => {
+test('TICKETING_PORTALS_ACTION_CONFIG.ticketingPortals: regression guard -- entries 0-3 (enigoo.cz, Kino Art, Ticketmaster CZ, Entradio) are unchanged and the array length is 12 (updated quick-261120-ue1, quick-261210-w1v, quick-261225-jck)', () => {
   const portals = TICKETING_PORTALS_ACTION.config.ticketingPortals;
-  assert.equal(portals.length, 11);
+  assert.equal(portals.length, 12);
   assert.deepEqual(portals[0], { identifyingEmail: 'no-reply@enigoo.cz', calendarId: null, insertPdfIntoEvent: false });
   assert.deepEqual(portals[1], { identifyingEmail: 'rezervace@kinoart.cz', calendarId: null, insertPdfIntoEvent: false });
   assert.deepEqual(portals[2], { identifyingEmail: 'noreply@ticketmaster.cz', calendarId: null, insertPdfIntoEvent: false });
@@ -7128,8 +7142,8 @@ test('quick-261029-pmx: buildTicketCalendarEventResource appends a valid utcOffs
 
 // --- THE RAW-HTML BODY SOURCE (D-01) ----------------------------------------
 
-test('quick-261029-pmx: TICKET_BODY_RAW_HTML_SENDERS deepEquals ["info@mg.goout.net"], and every entry also has a TICKET_BODY_PARSERS entry (D-01)', () => {
-  assert.deepEqual(TICKET_BODY_RAW_HTML_SENDERS, ['info@mg.goout.net']);
+test('quick-261029-pmx: TICKET_BODY_RAW_HTML_SENDERS deepEquals ["info@mg.goout.net", "noreply@cinemacity.cz"] (updated quick-261225-jck), and every entry also has a TICKET_BODY_PARSERS entry (D-01)', () => {
+  assert.deepEqual(TICKET_BODY_RAW_HTML_SENDERS, ['info@mg.goout.net', 'noreply@cinemacity.cz']);
   TICKET_BODY_RAW_HTML_SENDERS.forEach(function (sender) {
     assert.equal(Object.prototype.hasOwnProperty.call(TICKET_BODY_PARSERS_BY_IDENTIFYING_EMAIL, sender), true);
   });
@@ -7989,8 +8003,8 @@ test('quick-261120-ue1: processTicketPdfAttachment\'s own JSDoc documents the ne
   assert.ok(GOLDEN_TOURS_ACTION_FILE_SOURCE.indexOf("inert for\r\n * enigoo.cz's one-argument parseEnigooTicketText") !== -1);
 });
 
-test('quick-261120-ue1: the config file documents the TENTH portal, the SECOND PDF/OCR-sourced mode, and the D-09 no-content-detector rationale at the WebTicket.cz/GoOut level of detail (updated quick-261210-w1v: seeds ELEVEN entries)', () => {
-  assert.ok(GOLDEN_TOURS_CFG_FILE_SOURCE.indexOf('The shipped default seeds ELEVEN entries') !== -1);
+test('quick-261120-ue1: the config file documents the TENTH portal, the SECOND PDF/OCR-sourced mode, and the D-09 no-content-detector rationale at the WebTicket.cz/GoOut level of detail (updated quick-261225-jck: seeds TWELVE entries)', () => {
+  assert.ok(GOLDEN_TOURS_CFG_FILE_SOURCE.indexOf('The shipped default seeds TWELVE entries') !== -1);
   assert.ok(GOLDEN_TOURS_CFG_FILE_SOURCE.indexOf('GOLDEN TOURS (assistant@curatedplanet.com, quick-261120-ue1): PDF/OCR-') !== -1);
   assert.ok(
     GOLDEN_TOURS_CFG_FILE_SOURCE.indexOf('NO content detector is registered for this sender') !== -1 ||
@@ -8796,8 +8810,8 @@ test('quick-261210-w1v: findColosseumNpuTicketPdfAttachments\'s own JSDoc states
   assert.ok(COLOSSEUM_NPU_ACTION_FILE_SOURCE.indexOf("LIVE CAVEAT (RFC 2047): the real terms-and-conditions PDF's name arrives") !== -1);
 });
 
-test('quick-261210-w1v: the config file documents the ELEVENTH portal (Colosseum/NPÚ), the THIRD PDF/OCR-sourced mode, and the no-content-detector rationale at the Golden Tours level of detail', () => {
-  assert.ok(COLOSSEUM_NPU_CFG_FILE_SOURCE.indexOf('The shipped default seeds ELEVEN entries') !== -1);
+test('quick-261210-w1v: the config file documents the ELEVENTH portal (Colosseum/NPÚ), the THIRD PDF/OCR-sourced mode, and the no-content-detector rationale at the Golden Tours level of detail (updated quick-261225-jck: seeds TWELVE entries)', () => {
+  assert.ok(COLOSSEUM_NPU_CFG_FILE_SOURCE.indexOf('The shipped default seeds TWELVE entries') !== -1);
   assert.ok(COLOSSEUM_NPU_CFG_FILE_SOURCE.indexOf('COLOSSEUM / NPÚ (vstupenky.npu@colosseum.eu, quick-261210-w1v): PDF/OCR-') !== -1);
   assert.ok(COLOSSEUM_NPU_CFG_FILE_SOURCE.indexOf('to ship it off. NO content detector is registered for this sender,') !== -1);
 });
@@ -9629,4 +9643,950 @@ test('debug/enigoo-open-validity-no-time: processTicketPdfAttachment (GAS-only, 
 
   assert.ok(body.indexOf('ticketingInvokePdfTextParser(parseTicketText, extractedText, message, senderKey)') !== -1);
   assert.equal(body.indexOf('parseTicketText(extractedText'), -1);
+});
+
+// =============================================================================
+// quick-261225-jck: Cinema City (noreply@cinemacity.cz), the TWELFTH portal,
+// BODY-SOURCED from an HTML table in its raw HTML
+// =============================================================================
+//
+// MIME facts (the real decoded sample): multipart/mixed with ONE text/html
+// part (about 102,000 bytes, more than half CSS) and ONE application/pdf
+// part named "PrintAtHome-<15 digits>.pdf" in plain ASCII (no RFC 2047
+// caveat) -- there is NO text/plain part at all, so this portal is read
+// from the RAW HTML (TICKET_BODY_RAW_HTML_SENDERS), like GoOut. The body
+// repeats everything twice (Czech, then English, identical values) inside a
+// real HTML TABLE: one header row of column labels, one value row, in the
+// SAME column order -- not inline "Label: value" text and not schema.org
+// microdata, so this is a genuinely new extraction TECHNIQUE needing its
+// own generic table reader (ticketingReadLeafTables) plus a parser that
+// pairs each value to its header by column index.
+//
+// D-13 FIXTURE PROVENANCE: real structure and values (venue, film, dates,
+// screen, seat, prices, company data) are kept. The order number and the
+// greeting name are FICTIONAL -- substituted for the same reason Golden
+// Tours and Colosseum/NPÚ substituted theirs: the real order number is
+// printed beside the ticket's own entry QR code and may be usable to
+// collect the tickets at the box office, and this test file is published to
+// a public repo around the real 28 Dec 2026 screening. The real buyer's
+// full name is NOT in the greeting at all -- it exists only in Microsoft
+// Office document-properties metadata in the HTML <head> (a third party's
+// name, the email template's own editor/author), alongside an internal
+// SharePoint URL; this fixture omits that block entirely.
+
+const CINEMA_CITY_FIXTURE_HTML = `<!DOCTYPE html>
+<html lang="cs" xmlns:o="urn:schemas-microsoft-com:office:office">
+<head>
+    <meta charset="UTF-8">
+    <title>Potvrzení transakce</title>
+    <style type="text/css">
+        #lev-customer_confirmation #templateBody .mcnTextContent { font-size: 16px !important; }
+    </style>
+</head>
+<body style="height: 100%;margin: 0;padding: 0;width: 100%;background-color: #FFFFFF;">
+<!--*|IF:MC_PREVIEW_TEXT|*-->
+<!--[if !gte mso 9]><!----><span class="mcnPreviewText" style="display:none; font-size:0px;"></span>
+<!--<![endif]-->
+<!--*|END:IF|*-->
+<center id="lev-customer_confirmation">
+<table align="center" border="0" cellpadding="0" cellspacing="0" width="640" id="bodyTable">
+<tr>
+<td align="center" valign="top" id="bodyCell">
+<!--[if (gte mso 9)|(IE)]>
+<table align="center" border="0" cellspacing="0" cellpadding="0" width="600" style="width:600px;">
+<tr>
+<td align="center" valign="top" width="600" style="width:600px;">
+<![endif]-->
+<table border="0" cellpadding="0" cellspacing="0" width="100%" class="templateContainer">
+<tr>
+<td valign="top" id="templateHeader">
+    <!--[if mso]>
+    <table align="left" border="0" cellspacing="0" cellpadding="0" width="100%"
+           style="width:100%;">
+        <tr>
+    <![endif]-->
+    <table align="left" border="0" cellpadding="0" cellspacing="0" width="100%" class="mcnTextContentContainer">
+        <tbody>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="line-height: 100%; padding-bottom: 20px;">
+                <i><font style="font-size: 12px;"><b>FOR ENGLISH PLEASE SCROLL DOWN OR <a href="#ENG">CLICK HERE</a></b></font></i>
+            </td>
+        </tr>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="line-height: 100%;">
+                <b style="text-align: left; font-size: 18px;">POTVRZENÍ OBJEDNÁVKY (Daňový doklad)</b>
+            </td>
+        </tr>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="line-height: 100%;">
+                <p style="text-align: left;">Číslo objednávky/dokladu: <span style="color: #f5821e">12345-67890-12345</span></p>
+            </td>
+        </tr>
+        </tbody>
+    </table>
+    <!--[if mso]>
+    </tr>
+    </table>
+    <![endif]-->
+</td>
+</tr>
+<tr>
+<td valign="top" id="templateBody">
+    <table align="left" border="0" cellpadding="0" cellspacing="0" width="100%" class="mcnTextContentContainer">
+        <tbody>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="padding: 0px 0px 9px; line-height: 100%;">
+                <div dir="ltr" style="text-align: left; color: #f5821e">Dobrý den 
+                <strong>Jan</strong>,
+                </div>
+            </td>
+        </tr>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="padding: 0px 0px 9px; line-height: 100%;">
+                <div dir="ltr" style="text-align: left;">
+                    Děkujeme, že jste se rozhodli navštívit Cinema City
+ Slovanský dům!
+                </div>
+            </td>
+        </tr>
+        </tbody>
+    </table>
+    <table align="left" border="0" cellpadding="0" cellspacing="0" width="100%" class="mcnTextContentContainer">
+        <tbody>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="padding: 18px 0; line-height: 100%;">
+                <h2 dir="ltr" style="text-align: left;">DETAILY OBJEDNÁVKY:
+
+</h2>
+            </td>
+        </tr>
+        </tbody>
+    </table>
+    <table align="center" border="0" cellpadding="0" cellspacing="0" style="max-width:100%; min-width:100%;" width="100%">
+        <tbody>
+            <tr> 
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 24px; font-weight: bold;"> Datum a čas </td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 24px; font-weight: bold;"> Název filmu </td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 24px; font-weight: bold;"> Sál </td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 24px; font-weight: bold;"> Počet vstupenek </td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 24px; font-weight: bold;"> Řada a sedadlo </td>
+            </tr>
+            <tr>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 32px;" valign="top">28/12/2026 19:20</td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 32px;" valign="top">Duna: část třetí</td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 32px;" valign="top">Sál 05</td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 32px;" valign="top">1</td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 32px;" valign="top">Řada: 7,  Sedadlo: 5  </td>
+            </tr>
+        </tbody>
+    </table>
+    <table align="left" border="0" cellpadding="0" cellspacing="0" width="100%" class="mcnTextContentContainer">
+        <tbody>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="padding: 18px 0px; text-align: right;">
+                <strong dir="ltr" style="text-align: right; font-size: 16px;">Celkem:<span dir="ltr">319,00\u00a0Kč</span>
+                </strong>
+                <!-- Added service fee and VAT section -->
+                <br>
+                <small dir="ltr" style="text-align: right; font-size: 10px;">Manipulační poplatek:<span dir="ltr"> 24Kč</span>                <!-- total of service fees in transaction -->
+                </small><br>
+                <small dir="ltr" style="text-align: right; font-size: 10px;">Sazba DPH:<span dir="ltr"> 12%</span>                               <!-- VAT pulled from system and not hardcoded -->
+                </small><br>
+                <small dir="ltr" style="text-align: right; font-size: 10px;">Datum a čas transakce:<span dir="ltr"> 25/12/2026 13:43</span>        <!-- Date and time of transaction -->
+                </small>
+                <!-- END -->
+            </td>
+        </tr>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="padding: 18px 0px; text-align: leftt;">
+                <strong dir="ltr" style="text-align: left; font-size: 14px;">Cinema City Czech s.r.o. </span>
+                </strong>
+                <br>
+                <small dir="ltr" style="text-align: right; font-size: 14px;">5. května 1746/22, 140 00 Praha 4 <br>
+                IC: 26449242, DIC: CZ26449242<br>
+                OR vedený Mestským soudem v Praze oddíl B., vložka 82991
+                </small>
+            </td>
+        </tr>
+        </tbody>
+    </table>
+    <br>
+    <table align="left" border="0" cellpadding="0" cellspacing="0" width="100%" class="mcnTextContentContainer">
+        <tbody>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="line-height: 100%;">
+                <b style="text-align: left; font-size: 18px;">ORDER CONFIRMATION (Invoice)</b>
+            </td>
+        </tr>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="line-height: 100%;">
+                <p style="text-align: left;">Booking number: <span style="color: #f5821e">12345-67890-12345</span></p>
+            </td>
+        </tr>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="padding: 0px 0px 9px; line-height: 100%;">
+                <div dir="ltr" style="text-align: left; color: #f5821e">Hello <strong>Jan</strong>,
+                </div>
+            </td>
+        </tr>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="padding: 0px 0px 9px; line-height: 100%;">
+                <div dir="ltr" style="text-align: left;">
+                    Thank you for your ticket purchase to Cinema City Slovanský dům
+                </div>
+            </td>
+        </tr>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="padding: 18px 0; line-height: 100%;">
+                <h2 dir="ltr" style="text-align: left;">Order details:</h2>
+            </td>
+        </tr>
+        </tbody>
+    </table>
+    <table align="center" border="0" cellpadding="0" cellspacing="0" style="max-width:100%; min-width:100%;" width="100%">
+        <tbody>
+            <tr> 
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 24px; font-weight: bold;"> Date and Hour </td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 24px; font-weight: bold;"> Film Title </td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 24px; font-weight: bold;"> Screen </td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 24px; font-weight: bold;"> No of Tickets </td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 24px; font-weight: bold;"> Row and Seat </td>
+            </tr>
+            <tr>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 32px;" valign="top">28/12/2026 19:20</td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 32px;" valign="top">Duna: část třetí</td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 32px;" valign="top">Sál 05</td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 32px;" valign="top">1</td>
+                <td align="center" style="border-bottom: solid 1px #DDDDDD; font-size: 12px; line-height: 32px;" valign="top">Row: 7,  Seat: 5 </td>
+            </tr>
+        </tbody>
+    </table>
+    <table align="left" border="0" cellpadding="0" cellspacing="0" width="100%" class="mcnTextContentContainer">
+        <tbody>
+        <tr>
+            <td valign="top" class="mcnTextContent" style="padding: 18px 0px; text-align: right;">
+                <strong dir="ltr" style="text-align: right; font-size: 16px;">Total: <span dir="ltr">319,00\u00a0Kč</span>
+                </strong>
+                <br>
+                <small dir="ltr" style="text-align: right; font-size: 10px;">Convenience fee:<span dir="ltr"> 24Kč</span>                      <!-- total of service fees in transaction -->
+                </small><br>
+                <small dir="ltr" style="text-align: right; font-size: 10px;">Transaction date:<span dir="ltr"> 25/12/2026 13:43</span>              <!-- Date and time of transaction -->
+                </small>
+            </td>
+        </tr>
+        </tbody>
+    </table>
+</td>
+</tr>
+</table>
+<!--[if (gte mso 9)|(IE)]>
+</td>
+</tr>
+</table>
+<![endif]-->
+</td>
+</tr>
+</table>
+</center>
+</body>
+</html>`;
+
+const CINEMA_CITY_FIXTURE_FROM = 'Cinema City <noreply@cinemacity.cz>';
+const CINEMA_CITY_FIXTURE_SUBJECT = 'Potvrzení transakce v Cinema City Slovanský dům';
+const CINEMA_CITY_FIXTURE_RECEIVED_DATE = new Date(Date.UTC(2026, 11, 25, 12, 44, 1));
+const CINEMA_CITY_FIXTURE_TICKET_PDF_NAME = 'PrintAtHome-123456789012345.pdf';
+
+// CINEMA_CITY_FIXTURE_MARKETING_HTML -- a fictional newsletter: a table with
+// a date but no order-details table at all (no "Název filmu"/"Film Title"
+// column), used by the content-detector/admission tests (D-09, Task 2).
+const CINEMA_CITY_FIXTURE_MARKETING_HTML =
+  '<html><body><p>Novinky v Cinema City Slovanský dům</p><table><tr><td>Datum a čas</td><td>Kino</td></tr><tr><td>28/12/2026 19:20</td><td>Slovanský dům</td></tr></table></body></html>';
+
+// EXPECTED_CINEMA_CITY_DESCRIPTION -- six paragraphs joined by '\n\n':
+// eventName; location; the date/time cell's own raw text; the one ticket
+// line (screen | seat | count label); the total+fee block (joined by a
+// single '\n', not a blank line); the order-number paragraph (D-07's
+// dashed, human-searchable form).
+const EXPECTED_CINEMA_CITY_DESCRIPTION = [
+  'Duna: část třetí',
+  'Cinema City Slovanský dům',
+  '28/12/2026 19:20',
+  'Sál 05 | Řada: 7, Sedadlo: 5 | Počet vstupenek: 1',
+  ['Celkem: 319,00 Kč', 'Manipulační poplatek: 24Kč'].join('\n'),
+  'Číslo objednávky: 12345-67890-12345',
+].join('\n\n');
+
+const EXPECTED_CINEMA_CITY_PARSED_TICKET = {
+  eventName: 'Duna: část třetí',
+  location: 'Cinema City Slovanský dům',
+  year: 2026,
+  month: 11,
+  day: 28,
+  hour: 19,
+  minute: 20,
+  ticketIdentifier: '123456789012345',
+  description: EXPECTED_CINEMA_CITY_DESCRIPTION,
+};
+
+// EXPECTED_CINEMA_CITY_RESOURCE -- no explicit end in the parsed ticket, so
+// the shared 120-minute DEFAULT_EVENT_DURATION_MINUTES default applies
+// (19:20 + 2h = 21:20).
+const EXPECTED_CINEMA_CITY_RESOURCE = {
+  summary: 'Duna: část třetí',
+  location: 'Cinema City Slovanský dům',
+  start: { dateTime: '2026-12-28T19:20:00', timeZone: 'Europe/Prague' },
+  end: { dateTime: '2026-12-28T21:20:00', timeZone: 'Europe/Prague' },
+  description: EXPECTED_CINEMA_CITY_DESCRIPTION,
+  extendedProperties: { private: { ticketIdentifier: '123456789012345' } },
+};
+
+/**
+ * cinemaCityRealAttachments -- a fresh array holding the one real PrintAtHome
+ * PDF attachment, copyBlob returning a fake application/pdf blob (D-10).
+ */
+function cinemaCityRealAttachments() {
+  return [
+    Object.assign(fakeAttachment(CINEMA_CITY_FIXTURE_TICKET_PDF_NAME, 'application/pdf'), {
+      copyBlob: function () {
+        return entradioFakeBlob('application/pdf');
+      },
+    }),
+  ];
+}
+
+/**
+ * cinemaCityRealShapedMessage -- the real-shaped Cinema City confirmation,
+ * modeled on gooutRealShapedMessage. getPlainBody() THROWS unless
+ * overrides.plainBody is explicitly supplied -- passing a test proves
+ * processTicketFromMessageBody never calls it for this raw-HTML sender
+ * (D-02).
+ */
+function cinemaCityRealShapedMessage(overrides) {
+  const opts = overrides || {};
+
+  return {
+    getFrom: function () {
+      return CINEMA_CITY_FIXTURE_FROM;
+    },
+    getBody: function () {
+      return Object.prototype.hasOwnProperty.call(opts, 'htmlBody') ? opts.htmlBody : CINEMA_CITY_FIXTURE_HTML;
+    },
+    getPlainBody: function () {
+      if (Object.prototype.hasOwnProperty.call(opts, 'plainBody')) {
+        return opts.plainBody;
+      }
+      throw new Error('getPlainBody must not be called for a raw-HTML sender (D-02)');
+    },
+    getSubject: function () {
+      return Object.prototype.hasOwnProperty.call(opts, 'subject') ? opts.subject : CINEMA_CITY_FIXTURE_SUBJECT;
+    },
+    getDate: function () {
+      return CINEMA_CITY_FIXTURE_RECEIVED_DATE;
+    },
+    getAttachments: function () {
+      return Object.prototype.hasOwnProperty.call(opts, 'attachments') ? opts.attachments : cinemaCityRealAttachments();
+    },
+  };
+}
+
+// --- THE TRACER: appliesTo + resolveTicketProcessingJobs + run, end to end -
+
+test('quick-261225-jck: TICKETING_PORTALS_ACTION.appliesTo is true for the real-shaped Cinema City confirmation, read from the raw HTML (D-01, D-02, D-09)', () => {
+  const thread = smsticketOneMessageThread(cinemaCityRealShapedMessage());
+  assert.equal(TICKETING_PORTALS_ACTION.appliesTo(thread), true);
+});
+
+test('quick-261225-jck: resolveTicketProcessingJobs gives exactly ONE job for the real-shaped Cinema City message: mode "body", the message by identity, portal noreply@cinemacity.cz (D-01)', () => {
+  const message = cinemaCityRealShapedMessage();
+  const jobs = resolveTicketProcessingJobs([message], TICKETING_PORTALS_ACTION.config.ticketingPortals);
+
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].mode, 'body');
+  assert.strictEqual(jobs[0].message, message);
+  assert.equal(jobs[0].portal.identifyingEmail, 'noreply@cinemacity.cz');
+});
+
+test('quick-261225-jck TRACER: TICKETING_PORTALS_ACTION.run on the real-shaped Cinema City thread produces exactly ONE insert whose resource deepEquals EXPECTED_CINEMA_CITY_RESOURCE, with no attachments key, zero Drive copies, zero fetches, getPlainBody never called, and the recorded Calendar.Events.list options carry privateExtendedProperty ticketIdentifier=123456789012345 (D-01, D-02, D-03, D-05, D-06, D-07, D-11)', () => {
+  withTicketBodyRunGlobals({}, function (calls) {
+    const recordedListParams = [];
+    const realList = global.Calendar.Events.list;
+    global.Calendar.Events.list = function (calendarId, params) {
+      recordedListParams.push(params);
+      return realList(calendarId, params);
+    };
+
+    const thread = smsticketOneMessageThread(cinemaCityRealShapedMessage());
+    TICKETING_PORTALS_ACTION.run(thread);
+
+    assert.equal(calls.inserted.length, 1);
+    const insertCall = calls.inserted[0];
+    assert.equal(insertCall.calendarId, 'DEFAULT_CAL');
+    assert.deepEqual(insertCall.resource, EXPECTED_CINEMA_CITY_RESOURCE);
+    assert.equal(Object.prototype.hasOwnProperty.call(insertCall.resource, 'attachments'), false);
+    assert.deepEqual(insertCall.optionalArgs, {});
+
+    assert.equal(calls.created.length, 0);
+    assert.equal(calls.fetched.length, 0);
+    assert.equal(calls.notified.length, 0);
+
+    assert.ok(
+      recordedListParams.some(function (p) {
+        return p && p.privateExtendedProperty === 'ticketIdentifier=123456789012345';
+      }),
+      'expected a Calendar.Events.list call with privateExtendedProperty ticketIdentifier=123456789012345'
+    );
+  });
+});
+
+// --- parseCinemaCityTicketHtml, on the real fixture (D-03 to D-08) --------
+
+test('quick-261225-jck: parseCinemaCityTicketHtml(CINEMA_CITY_FIXTURE_HTML, ...) deepEquals EXPECTED_CINEMA_CITY_PARSED_TICKET (D-03, D-05, D-06, D-07)', () => {
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_FIXTURE_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+  assert.deepEqual(parsed, EXPECTED_CINEMA_CITY_PARSED_TICKET);
+});
+
+test('quick-261225-jck: the digits of CINEMA_CITY_FIXTURE_TICKET_PDF_NAME equal the parsed ticketIdentifier (D-07)', () => {
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_FIXTURE_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+  const pdfDigits = CINEMA_CITY_FIXTURE_TICKET_PDF_NAME.replace(/\D/g, '');
+  assert.equal(pdfDigits, parsed.ticketIdentifier);
+});
+
+// --- ticketingReadLeafTables, the generic HTML TABLE READER (D-03) --------
+
+test('quick-261225-jck: ticketingReadLeafTables returns only the INNERMOST table when one table is nested inside another', () => {
+  const html = '<table><tr><td><table><tr><td>inner</td></tr></table></td></tr></table>';
+  const tables = ticketingReadLeafTables(html);
+
+  assert.equal(tables.length, 1);
+  assert.deepEqual(tables[0], [['inner']]);
+});
+
+test('quick-261225-jck: ticketingReadLeafTables treats both <th> and <td> as cells', () => {
+  const html = '<table><tr><th>Header</th><td>Value</td></tr></table>';
+  assert.deepEqual(ticketingReadLeafTables(html), [[['Header', 'Value']]]);
+});
+
+test('quick-261225-jck: ticketingReadLeafTables folds &nbsp; to a plain space and keeps an empty cell as \'\'', () => {
+  const html = '<table><tr><td>foo&nbsp;bar</td><td></td></tr></table>';
+  assert.deepEqual(ticketingReadLeafTables(html), [[['foo bar', '']]]);
+});
+
+test('quick-261225-jck: ticketingReadLeafTables ignores a table that lives entirely inside an HTML comment', () => {
+  const html = '<!-- <table><tr><td>ghost</td></tr></table> --><table><tr><td>real</td></tr></table>';
+  assert.deepEqual(ticketingReadLeafTables(html), [[['real']]]);
+});
+
+test('quick-261225-jck: ticketingReadLeafTables never throws on null/undefined/empty input', () => {
+  assert.deepEqual(ticketingReadLeafTables(null), []);
+  assert.deepEqual(ticketingReadLeafTables(undefined), []);
+  assert.deepEqual(ticketingReadLeafTables(''), []);
+});
+
+// KILLS THE "row/cell patterns unbounded on unclosed tags" MUTANT (Rule-1
+// fix found while verifying T-261225-05's own claim): TICKETING_LEAF_TABLE_
+// PATTERN was already bounded by a negated lookahead, but
+// TICKETING_TABLE_ROW_PATTERN/TICKETING_TABLE_CELL_PATTERN originally had
+// none -- an unclosed <tr> or <td> repeated 60,000 times made every failed
+// non-greedy match rescan the remaining text, an O(N^2) blowup measured at
+// ~12.8s each before the same negated-lookahead bound was applied to both.
+// 2000ms is generous headroom over the <10ms this now takes; a real
+// regression back to O(N^2) would blow well past it.
+test('quick-261225-jck: ticketingReadLeafTables stays well under 2s on 60,000 unclosed <tr> or <td> tags (T-261225-05 regression guard)', () => {
+  const unclosedRows = '<table>' + '<tr>b'.repeat(60000) + '</table>';
+  const startRows = Date.now();
+  ticketingReadLeafTables(unclosedRows);
+  assert.ok(Date.now() - startRows < 2000, 'unclosed <tr> tags must not cause quadratic blowup');
+
+  const unclosedCells = '<table><tr>' + '<td>c'.repeat(60000) + '</tr></table>';
+  const startCells = Date.now();
+  ticketingReadLeafTables(unclosedCells);
+  assert.ok(Date.now() - startCells < 2000, 'unclosed <td> tags must not cause quadratic blowup');
+});
+
+// --- Registries (D-01, D-02, D-09, D-10) -----------------------------------
+
+test('quick-261225-jck: the parser, detector, PDF finder and raw-HTML list all carry noreply@cinemacity.cz', () => {
+  assert.strictEqual(TICKET_BODY_PARSERS_BY_IDENTIFYING_EMAIL['noreply@cinemacity.cz'], parseCinemaCityTicketHtml);
+  assert.strictEqual(TICKET_BODY_CONTENT_DETECTORS_BY_IDENTIFYING_EMAIL['noreply@cinemacity.cz'], cinemaCityHtmlHasOrderTable);
+  assert.strictEqual(TICKET_BODY_MODE_PDF_FINDERS_BY_IDENTIFYING_EMAIL['noreply@cinemacity.cz'], findCinemaCityTicketPdfAttachment);
+  assert.ok(TICKET_BODY_RAW_HTML_SENDERS.indexOf('noreply@cinemacity.cz') !== -1);
+});
+
+test('quick-261225-jck: noreply@cinemacity.cz is absent from TICKET_TEXT_PARSERS, TICKET_ICS_MODE_SENDERS and TICKET_BODY_MODE_ATTACHMENT_FETCHERS (D-01)', () => {
+  assert.equal(Object.prototype.hasOwnProperty.call(TICKET_TEXT_PARSERS_BY_IDENTIFYING_EMAIL, 'noreply@cinemacity.cz'), false);
+  assert.equal(TICKET_ICS_MODE_SENDERS.indexOf('noreply@cinemacity.cz'), -1);
+  assert.equal(Object.prototype.hasOwnProperty.call(TICKET_BODY_MODE_ATTACHMENT_FETCHERS_BY_IDENTIFYING_EMAIL, 'noreply@cinemacity.cz'), false);
+});
+
+// --- The twelfth config entry (D-11, D-12) ---------------------------------
+
+test('quick-261225-jck: ticketingPortals[11] deepEquals the shipped Cinema City entry, and resolveTicketingCalendarId falls back to the passed default (D-11, D-12)', () => {
+  const portals = TICKETING_PORTALS_ACTION.config.ticketingPortals;
+  const twelfthPortal = portals[11];
+
+  assert.deepEqual(twelfthPortal, { identifyingEmail: 'noreply@cinemacity.cz', calendarId: null, insertPdfIntoEvent: false });
+  assert.equal(resolveTicketingCalendarId(twelfthPortal, 'DEFAULT_CAL'), 'DEFAULT_CAL');
+});
+
+// =============================================================================
+// quick-261225-jck Task 2: DERIVED variants (D-03..D-10), expansion coverage
+// for Cinema City. Every variant below is built from CINEMA_CITY_FIXTURE_HTML
+// (or from CINEMA_CITY_CZECH_VALUE_ROW, itself SLICED out of the fixture by
+// locating its own <tr>...</tr>, never hand-retyped) by a targeted
+// split/join -- the same GOOUT_DERIVED_* convention used earlier in this
+// file. Every throw is asserted through one shared helper so the
+// "every message ends with the complete raw HTML" diagnostic is never
+// forgotten on a single test.
+// =============================================================================
+
+function assertCinemaCityThrows(fn, html, expectedPrefix) {
+  assert.throws(fn, function (err) {
+    return err.message.indexOf(expectedPrefix) === 0 && err.message.indexOf('. Full raw HTML body:\n' + html) !== -1;
+  });
+}
+
+// The exact Czech value row, sliced out by locating its own <tr>...</tr>
+// around the known date/time cell -- never hand-retyped, so no
+// whitespace/CRLF-matching risk.
+const CINEMA_CITY_CZECH_ROW_START = CINEMA_CITY_FIXTURE_HTML.lastIndexOf('<tr>', CINEMA_CITY_FIXTURE_HTML.indexOf('28/12/2026 19:20'));
+const CINEMA_CITY_CZECH_ROW_END = CINEMA_CITY_FIXTURE_HTML.indexOf('</tr>', CINEMA_CITY_CZECH_ROW_START) + '</tr>'.length;
+const CINEMA_CITY_CZECH_VALUE_ROW = CINEMA_CITY_FIXTURE_HTML.slice(CINEMA_CITY_CZECH_ROW_START, CINEMA_CITY_CZECH_ROW_END);
+
+// --- Multi-seat (D-08) derived HTML -----------------------------------------
+
+// DERIVED: a second value row, differing only in the seat ('Sedadlo: 6')
+const CINEMA_CITY_DERIVED_TWO_SEATS_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join(
+  CINEMA_CITY_CZECH_VALUE_ROW + '\n' + CINEMA_CITY_CZECH_VALUE_ROW.split('Sedadlo: 5').join('Sedadlo: 6')
+);
+
+// DERIVED: one row, count 2, a seat cell listing two seats
+const CINEMA_CITY_MULTI_SEAT_VALUE_ROW = CINEMA_CITY_CZECH_VALUE_ROW
+  .split('valign="top">1</td>')
+  .join('valign="top">2</td>')
+  .split('Řada: 7,  Sedadlo: 5  ')
+  .join('Řada: 7, Sedadlo: 5, 6');
+const CINEMA_CITY_DERIVED_MULTI_SEAT_ONE_ROW_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join(CINEMA_CITY_MULTI_SEAT_VALUE_ROW);
+
+// DERIVED: a second value row at a DIFFERENT screening time -- a hard failure
+const CINEMA_CITY_DERIVED_SECOND_SCREENING_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join(
+  CINEMA_CITY_CZECH_VALUE_ROW + '\n' + CINEMA_CITY_CZECH_VALUE_ROW.split('28/12/2026 19:20').join('28/12/2026 21:30')
+);
+
+// DERIVED: a second value row with an EMPTY date cell -- also a hard failure,
+// never silently picked
+const CINEMA_CITY_DERIVED_SECOND_ROW_EMPTY_DATE_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join(
+  CINEMA_CITY_CZECH_VALUE_ROW + '\n' + CINEMA_CITY_CZECH_VALUE_ROW.split('valign="top">28/12/2026 19:20</td>').join('valign="top"></td>')
+);
+
+// --- Table shape (D-03, D-04) derived HTML ----------------------------------
+
+// DERIVED: empty seat cell
+const CINEMA_CITY_DERIVED_EMPTY_SEAT_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join(
+  CINEMA_CITY_CZECH_VALUE_ROW.split('valign="top">Řada: 7,  Sedadlo: 5  </td>').join('valign="top"></td>')
+);
+
+// DERIVED: swap the Sál / Počet vstupenek COLUMNS (both header labels and the
+// corresponding values, moved together) -- proves column-index pairing, not
+// position. \u0001 placeholders avoid the two swaps colliding with each other.
+const CINEMA_CITY_DERIVED_SWAPPED_COLUMNS_HTML = CINEMA_CITY_FIXTURE_HTML
+  .split('> Sál </td>')
+  .join('> \u0001SWAP\u0001 </td>')
+  .split('> Počet vstupenek </td>')
+  .join('> Sál </td>')
+  .split('> \u0001SWAP\u0001 </td>')
+  .join('> Počet vstupenek </td>')
+  .split('valign="top">Sál 05</td>')
+  .join('valign="top">\u0001SWAP\u0001</td>')
+  .split('valign="top">1</td>')
+  .join('valign="top">Sál 05</td>')
+  .split('valign="top">\u0001SWAP\u0001</td>')
+  .join('valign="top">1</td>');
+
+// DERIVED: a trailing all-empty spacer row after the value row -- ignored
+const CINEMA_CITY_DERIVED_TRAILING_SPACER_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join(
+  CINEMA_CITY_CZECH_VALUE_ROW + '\n            <tr><td></td><td></td><td></td><td></td><td></td></tr>'
+);
+
+// DERIVED: the value row missing its LAST (seat) cell -- 4 cells, 5 expected
+const CINEMA_CITY_MISSING_CELL_SEAT_TD_START = CINEMA_CITY_CZECH_VALUE_ROW.lastIndexOf('<td', CINEMA_CITY_CZECH_VALUE_ROW.indexOf('Řada: 7'));
+const CINEMA_CITY_MISSING_CELL_VALUE_ROW = CINEMA_CITY_CZECH_VALUE_ROW.slice(0, CINEMA_CITY_MISSING_CELL_SEAT_TD_START) + '</tr>';
+const CINEMA_CITY_DERIVED_MISSING_CELL_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join(CINEMA_CITY_MISSING_CELL_VALUE_ROW);
+
+// DERIVED: the Czech header survives with NO value row at all -- a hard failure
+const CINEMA_CITY_DERIVED_NO_VALUE_ROW_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join('');
+
+// DERIVED: the Czech "Název filmu" header renamed -- falls back to English
+const CINEMA_CITY_DERIVED_CZECH_FILM_RENAMED_HTML = CINEMA_CITY_FIXTURE_HTML.split('> Název filmu </td>').join('> Film </td>');
+
+// --- Date (D-05) derived HTML ------------------------------------------------
+
+const CINEMA_CITY_DERIVED_MONTH_13_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join(
+  CINEMA_CITY_CZECH_VALUE_ROW.split('28/12/2026 19:20').join('28/13/2026 19:20')
+);
+const CINEMA_CITY_DERIVED_DAY_32_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join(
+  CINEMA_CITY_CZECH_VALUE_ROW.split('28/12/2026 19:20').join('32/12/2026 19:20')
+);
+const CINEMA_CITY_DERIVED_HOUR_24_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join(
+  CINEMA_CITY_CZECH_VALUE_ROW.split('28/12/2026 19:20').join('28/12/2026 24:20')
+);
+const CINEMA_CITY_DERIVED_MINUTE_60_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join(
+  CINEMA_CITY_CZECH_VALUE_ROW.split('28/12/2026 19:20').join('28/12/2026 19:60')
+);
+const CINEMA_CITY_DERIVED_DOTTED_DATE_HTML = CINEMA_CITY_FIXTURE_HTML.split(CINEMA_CITY_CZECH_VALUE_ROW).join(
+  CINEMA_CITY_CZECH_VALUE_ROW.split('28/12/2026 19:20').join('28.12.2026 19:20')
+);
+
+// DERIVED: the date/time cell emptied in BOTH tables (Czech AND English) --
+// proves the parser never falls back to "Datum a čas transakce"/"Transaction
+// date" (the purchase timestamp)
+const CINEMA_CITY_DERIVED_NO_DATE_BOTH_HTML = CINEMA_CITY_FIXTURE_HTML.split('valign="top">28/12/2026 19:20</td>').join('valign="top"></td>');
+
+// --- Venue (D-06) derived HTML -----------------------------------------------
+
+const CINEMA_CITY_DERIVED_CZECH_VENUE_ALTERED_HTML = CINEMA_CITY_FIXTURE_HTML.split('rozhodli navštívit').join('šli se podívat na');
+const CINEMA_CITY_DERIVED_BOTH_VENUE_ALTERED_HTML = CINEMA_CITY_DERIVED_CZECH_VENUE_ALTERED_HTML.split('ticket purchase to').join('went to see a film at');
+
+// --- Order number (D-07) derived HTML ----------------------------------------
+
+const CINEMA_CITY_DERIVED_CZECH_ORDER_LABEL_ALTERED_HTML = CINEMA_CITY_FIXTURE_HTML.split('Číslo objednávky/dokladu:').join('Číslo objednávky/dokladu XX:');
+const CINEMA_CITY_DERIVED_BOTH_ORDER_LABELS_ALTERED_HTML = CINEMA_CITY_DERIVED_CZECH_ORDER_LABEL_ALTERED_HTML.split('Booking number:').join('Booking num:');
+
+// --- Optional amounts derived HTML -------------------------------------------
+
+const CINEMA_CITY_DERIVED_NO_AMOUNTS_HTML = CINEMA_CITY_FIXTURE_HTML
+  .split('Celkem:<span dir="ltr">319,00\u00a0Kč</span>')
+  .join('Celkem:<span dir="ltr"></span>')
+  .split('Total: <span dir="ltr">319,00\u00a0Kč</span>')
+  .join('Total: <span dir="ltr"></span>')
+  .split('Manipulační poplatek:<span dir="ltr"> 24Kč</span>')
+  .join('Manipulační poplatek:<span dir="ltr"></span>')
+  .split('Convenience fee:<span dir="ltr"> 24Kč</span>')
+  .join('Convenience fee:<span dir="ltr"></span>');
+
+// --- Tests: multi-seat (D-08) ------------------------------------------------
+
+test('quick-261225-jck: two value rows differing only in seat collapse into ONE ticket with two ticket lines, same identifier (D-08)', () => {
+  assert.notEqual(CINEMA_CITY_DERIVED_TWO_SEATS_HTML, CINEMA_CITY_FIXTURE_HTML);
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_TWO_SEATS_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+  assert.equal(parsed.ticketIdentifier, '123456789012345');
+  assert.ok(parsed.description.indexOf('Sál 05 | Řada: 7, Sedadlo: 5 | Počet vstupenek: 1') !== -1);
+  assert.ok(parsed.description.indexOf('Sál 05 | Řada: 7, Sedadlo: 6 | Počet vstupenek: 1') !== -1);
+});
+
+test('quick-261225-jck: a single row with count 2 and a seat cell listing two seats gives ONE ticket line ending "Počet vstupenek: 2" (D-08)', () => {
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_MULTI_SEAT_ONE_ROW_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+  assert.ok(parsed.description.indexOf('Sál 05 | Řada: 7, Sedadlo: 5, 6 | Počet vstupenek: 2') !== -1);
+});
+
+test('quick-261225-jck: a second value row at a different screening time throws "more than one distinct screening" (D-08)', () => {
+  assertCinemaCityThrows(
+    function () {
+      parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_SECOND_SCREENING_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+    },
+    CINEMA_CITY_DERIVED_SECOND_SCREENING_HTML,
+    'Unrecognized Cinema City ticket HTML: the order-details table carries more than one distinct screening'
+  );
+});
+
+test('quick-261225-jck: a second value row with an empty date cell ALSO throws "more than one distinct screening" -- never silently picked (D-08)', () => {
+  assertCinemaCityThrows(
+    function () {
+      parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_SECOND_ROW_EMPTY_DATE_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+    },
+    CINEMA_CITY_DERIVED_SECOND_ROW_EMPTY_DATE_HTML,
+    'Unrecognized Cinema City ticket HTML: the order-details table carries more than one distinct screening'
+  );
+});
+
+test('quick-261225-jck: TICKETING_PORTALS_ACTION.run on the two-seat variant still gives exactly ONE insert (D-08)', () => {
+  withTicketBodyRunGlobals({}, function (calls) {
+    const thread = smsticketOneMessageThread(cinemaCityRealShapedMessage({ htmlBody: CINEMA_CITY_DERIVED_TWO_SEATS_HTML }));
+    TICKETING_PORTALS_ACTION.run(thread);
+    assert.equal(calls.inserted.length, 1);
+  });
+});
+
+// --- Tests: table shape (D-03, D-04) ------------------------------------------
+
+test('quick-261225-jck: an empty seat cell still parses, the ticket line becomes "Sál 05 | Počet vstupenek: 1" (seat simply omitted) (D-04)', () => {
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_EMPTY_SEAT_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+  assert.ok(parsed.description.indexOf('Sál 05 | Počet vstupenek: 1') !== -1);
+});
+
+test('quick-261225-jck: swapping the Sál and Počet vstupenek columns (both header labels and values) gives an UNCHANGED parsed ticket -- paired by column index, not position (D-03)', () => {
+  assert.notEqual(CINEMA_CITY_DERIVED_SWAPPED_COLUMNS_HTML, CINEMA_CITY_FIXTURE_HTML);
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_SWAPPED_COLUMNS_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+  assert.deepEqual(parsed, EXPECTED_CINEMA_CITY_PARSED_TICKET);
+});
+
+test('quick-261225-jck: a trailing all-empty row after the value row is ignored as a spacer, never counted and never thrown on (D-04)', () => {
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_TRAILING_SPACER_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+  assert.deepEqual(parsed, EXPECTED_CINEMA_CITY_PARSED_TICKET);
+});
+
+test('quick-261225-jck: a value row missing its seat cell (4 cells, 5 expected by the header) throws loudly naming the mismatch (D-04)', () => {
+  assertCinemaCityThrows(
+    function () {
+      parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_MISSING_CELL_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+    },
+    CINEMA_CITY_DERIVED_MISSING_CELL_HTML,
+    'Unrecognized Cinema City ticket HTML: a value row has 4 cells, expected 5'
+  );
+});
+
+test('quick-261225-jck: a header with NO value row at all throws (D-04)', () => {
+  assertCinemaCityThrows(
+    function () {
+      parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_NO_VALUE_ROW_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+    },
+    CINEMA_CITY_DERIVED_NO_VALUE_ROW_HTML,
+    'Unrecognized Cinema City ticket HTML: order-details table has a header but no value row'
+  );
+});
+
+test('quick-261225-jck: renaming the Czech "Název filmu" header falls back to the English table ("Row: 7, Seat: 5", "No of Tickets: 1") (D-03)', () => {
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_CZECH_FILM_RENAMED_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+  assert.equal(parsed.eventName, 'Duna: část třetí');
+  assert.ok(parsed.description.indexOf('Row: 7, Seat: 5') !== -1);
+  assert.ok(parsed.description.indexOf('No of Tickets: 1') !== -1);
+});
+
+// --- Tests: date (D-05) --------------------------------------------------------
+
+test('quick-261225-jck: an out-of-range month (13) throws "Month out of range (13) in Cinema City ticket date/time cell" (D-05)', () => {
+  assertCinemaCityThrows(
+    function () {
+      parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_MONTH_13_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+    },
+    CINEMA_CITY_DERIVED_MONTH_13_HTML,
+    'Month out of range (13) in Cinema City ticket date/time cell'
+  );
+});
+
+test('quick-261225-jck: an out-of-range day (32) throws "Day out of range (32) in Cinema City ticket date/time cell" (D-05)', () => {
+  assertCinemaCityThrows(
+    function () {
+      parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_DAY_32_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+    },
+    CINEMA_CITY_DERIVED_DAY_32_HTML,
+    'Day out of range (32) in Cinema City ticket date/time cell'
+  );
+});
+
+test('quick-261225-jck: an out-of-range hour (24) throws "Hour out of range (24) in Cinema City ticket date/time cell" (D-05)', () => {
+  assertCinemaCityThrows(
+    function () {
+      parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_HOUR_24_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+    },
+    CINEMA_CITY_DERIVED_HOUR_24_HTML,
+    'Hour out of range (24) in Cinema City ticket date/time cell'
+  );
+});
+
+test('quick-261225-jck: an out-of-range minute (60) throws "Minute out of range (60) in Cinema City ticket date/time cell" (D-05)', () => {
+  assertCinemaCityThrows(
+    function () {
+      parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_MINUTE_60_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+    },
+    CINEMA_CITY_DERIVED_MINUTE_60_HTML,
+    'Minute out of range (60) in Cinema City ticket date/time cell'
+  );
+});
+
+test('quick-261225-jck: a dotted date ("28.12.2026 19:20") is an unrecognized shape, never silently coerced (D-05)', () => {
+  assertCinemaCityThrows(
+    function () {
+      parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_DOTTED_DATE_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+    },
+    CINEMA_CITY_DERIVED_DOTTED_DATE_HTML,
+    'Unrecognized Cinema City ticket HTML: unrecognized date/time cell "28.12.2026 19:20"'
+  );
+});
+
+test('quick-261225-jck: the date/time cell emptied in BOTH tables throws -- NEVER falls back to "Datum a čas transakce"/"Transaction date" (D-05)', () => {
+  assertCinemaCityThrows(
+    function () {
+      parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_NO_DATE_BOTH_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+    },
+    CINEMA_CITY_DERIVED_NO_DATE_BOTH_HTML,
+    'Unrecognized Cinema City ticket HTML: unrecognized date/time cell ""'
+  );
+});
+
+// --- Tests: venue (D-06) ---------------------------------------------------------
+
+test('quick-261225-jck: with subject null, the venue comes from the Czech "rozhodli navštívit" sentence (D-06)', () => {
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_FIXTURE_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, null);
+  assert.equal(parsed.location, 'Cinema City Slovanský dům');
+});
+
+test('quick-261225-jck: with subject \'\' and the Czech venue sentence altered, falls back to the English "ticket purchase to" sentence (D-06)', () => {
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_CZECH_VENUE_ALTERED_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, '');
+  assert.equal(parsed.location, 'Cinema City Slovanský dům');
+});
+
+test('quick-261225-jck: with subject \'\' and BOTH venue sentences altered, location is \'\' and the event is still created with no empty paragraph (D-06)', () => {
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_BOTH_VENUE_ALTERED_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, '');
+  assert.equal(parsed.location, '');
+  assert.equal(parsed.description.indexOf('\n\n\n'), -1);
+});
+
+test('quick-261225-jck: no variant\'s parsed location ever contains the registered-office street "5. května" (D-06)', () => {
+  [CINEMA_CITY_FIXTURE_HTML, CINEMA_CITY_DERIVED_CZECH_VENUE_ALTERED_HTML, CINEMA_CITY_DERIVED_BOTH_VENUE_ALTERED_HTML].forEach(function (html) {
+    const parsed = parseCinemaCityTicketHtml(html, CINEMA_CITY_FIXTURE_RECEIVED_DATE, '');
+    assert.equal(parsed.location.indexOf('5. května'), -1);
+  });
+});
+
+// --- Tests: order number (D-07) ---------------------------------------------------
+
+test('quick-261225-jck: altering the Czech order-number label falls back to the English "Booking number" line, same ticketIdentifier (D-07)', () => {
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_CZECH_ORDER_LABEL_ALTERED_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+  assert.equal(parsed.ticketIdentifier, '123456789012345');
+});
+
+test('quick-261225-jck: altering BOTH the Czech and English order-number labels throws "no order number found" (D-07)', () => {
+  assertCinemaCityThrows(
+    function () {
+      parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_BOTH_ORDER_LABELS_ALTERED_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+    },
+    CINEMA_CITY_DERIVED_BOTH_ORDER_LABELS_ALTERED_HTML,
+    'Unrecognized Cinema City ticket HTML: no order number found'
+  );
+});
+
+// --- Tests: optional amounts ---------------------------------------------------------
+
+test('quick-261225-jck: with the total and fee lines removed, the description omits "Celkem"/"Manipulační poplatek" entirely -- no empty paragraph (D-03)', () => {
+  const parsed = parseCinemaCityTicketHtml(CINEMA_CITY_DERIVED_NO_AMOUNTS_HTML, CINEMA_CITY_FIXTURE_RECEIVED_DATE, CINEMA_CITY_FIXTURE_SUBJECT);
+  assert.equal(parsed.description.indexOf('Celkem'), -1);
+  assert.equal(parsed.description.indexOf('Manipulační poplatek'), -1);
+  assert.equal(parsed.description.indexOf('\n\n\n'), -1);
+});
+
+// --- Tests: detector and admission (D-09) ---------------------------------------------
+
+test('quick-261225-jck: cinemaCityHtmlHasOrderTable is true for the real fixture and false for the marketing newsletter, never throwing on null/undefined/\'\' (D-09)', () => {
+  assert.equal(cinemaCityHtmlHasOrderTable(CINEMA_CITY_FIXTURE_HTML), true);
+  assert.equal(cinemaCityHtmlHasOrderTable(CINEMA_CITY_FIXTURE_MARKETING_HTML), false);
+  assert.equal(cinemaCityHtmlHasOrderTable(null), false);
+  assert.equal(cinemaCityHtmlHasOrderTable(undefined), false);
+  assert.equal(cinemaCityHtmlHasOrderTable(''), false);
+});
+
+test('quick-261225-jck: a Cinema City marketing newsletter (no film-title column) is NOT admitted -- appliesTo false, zero jobs (D-09)', () => {
+  const message = cinemaCityRealShapedMessage({ htmlBody: CINEMA_CITY_FIXTURE_MARKETING_HTML });
+  const thread = smsticketOneMessageThread(message);
+  assert.equal(TICKETING_PORTALS_ACTION.appliesTo(thread), false);
+  assert.equal(resolveTicketProcessingJobs([message], TICKETING_PORTALS_ACTION.config.ticketingPortals).length, 0);
+});
+
+test('quick-261225-jck: a Cinema City message with BOTH order-number labels altered is still ADMITTED (the order table is intact) but run() throws loudly rather than silently skipping (D-09)', () => {
+  withTicketBodyRunGlobals({}, function (calls) {
+    const message = cinemaCityRealShapedMessage({ htmlBody: CINEMA_CITY_DERIVED_BOTH_ORDER_LABELS_ALTERED_HTML });
+    const jobs = resolveTicketProcessingJobs([message], TICKETING_PORTALS_ACTION.config.ticketingPortals);
+    assert.equal(jobs.length, 1);
+
+    assert.throws(function () {
+      TICKETING_PORTALS_ACTION.run(smsticketOneMessageThread(message));
+    }, /no order number found/);
+    assert.equal(calls.inserted.length, 0);
+  });
+});
+
+// --- Tests: PDF finder and attachment (D-10) ------------------------------------------
+
+test('quick-261225-jck: findCinemaCityTicketPdfAttachment returns the PrintAtHome PDF by identity, null for an unrelated PDF, and null when the name matches but the content-type/extension is not a PDF (D-10)', () => {
+  const printAtHome = fakeAttachment(CINEMA_CITY_FIXTURE_TICKET_PDF_NAME, 'application/pdf');
+  assert.strictEqual(
+    findCinemaCityTicketPdfAttachment({
+      getAttachments: function () {
+        return [printAtHome];
+      },
+    }),
+    printAtHome
+  );
+
+  const terms = fakeAttachment('terms.pdf', 'application/pdf');
+  assert.equal(
+    findCinemaCityTicketPdfAttachment({
+      getAttachments: function () {
+        return [terms];
+      },
+    }),
+    null
+  );
+
+  const nonPdf = fakeAttachment('PrintAtHome-999999999999999.txt', 'text/plain');
+  assert.equal(
+    findCinemaCityTicketPdfAttachment({
+      getAttachments: function () {
+        return [nonPdf];
+      },
+    }),
+    null
+  );
+});
+
+test('quick-261225-jck: processTicketFromMessageBody with insertPdfIntoEvent true attaches exactly one renamed PDF titled "Duna- část třetí - 2026-12-28 - 123456789012345.pdf" (D-10)', () => {
+  withTicketBodyRunGlobals({}, function (calls) {
+    processTicketFromMessageBody(cinemaCityRealShapedMessage(), {
+      identifyingEmail: 'noreply@cinemacity.cz',
+      calendarId: 'CINEMA_CAL',
+      insertPdfIntoEvent: true,
+    });
+
+    assert.equal(calls.inserted.length, 1);
+    const insert = calls.inserted[0];
+    assert.deepEqual(
+      insert.resource.attachments.map(function (a) {
+        return a.title;
+      }),
+      ['Duna- část třetí - 2026-12-28 - 123456789012345.pdf']
+    );
+    assert.deepEqual(
+      insert.resource.attachments.map(function (a) {
+        return a.mimeType;
+      }),
+      ['application/pdf']
+    );
+    assert.equal(calls.created.length, 1);
+  });
+});
+
+// --- Tests: dedup safety net (D-07) -------------------------------------------------
+
+test('quick-261225-jck: a pre-existing tagged event makes TICKETING_PORTALS_ACTION.run skip the insert entirely (dedup safety net) (D-07)', () => {
+  withTicketBodyRunGlobals({}, function (calls) {
+    global.Calendar.Events.list = function () {
+      return { items: [{ id: 'existing' }] };
+    };
+    const thread = smsticketOneMessageThread(cinemaCityRealShapedMessage());
+    TICKETING_PORTALS_ACTION.run(thread);
+    assert.equal(calls.inserted.length, 0);
+  });
+});
+
+// --- Tests: JSDoc / documentation (D-01, D-02, D-11, D-12) --------------------------
+
+test('quick-261225-jck: the class-level JSDoc names Cinema City\'s FOURTH extraction technique and its undashed dedup identifier', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', '07-action-ticketing-portals.js'), 'utf8');
+  const classDocEnd = source.indexOf('function resolveTicketingPortal(');
+  const classDoc = source.slice(0, classDocEnd);
+
+  assert.ok(classDoc.indexOf('a FOURTH extraction technique') !== -1);
+  assert.ok(classDoc.indexOf('Cinema City (noreply@cinemacity.cz)') !== -1);
+  assert.ok(classDoc.indexOf("Cinema City's") !== -1);
+  assert.ok(classDoc.indexOf('UNDASHED') !== -1);
+});
+
+test('quick-261225-jck: the "HTML TABLE READER" banner section exists ahead of ticketingReadLeafTables', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', '07-action-ticketing-portals.js'), 'utf8');
+  assert.ok(source.indexOf('HTML TABLE READER (quick-261225-jck)') !== -1);
+});
+
+test('quick-261225-jck: src/07-action-cfg-ticketing-portals.js documents the twelfth portal under a "CINEMA CITY" paragraph and the TWELVE-entries count', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', '07-action-cfg-ticketing-portals.js'), 'utf8');
+  assert.ok(source.indexOf('CINEMA CITY (noreply@cinemacity.cz, quick-261225-jck)') !== -1);
+  assert.ok(source.indexOf('The shipped default seeds TWELVE entries') !== -1);
 });
